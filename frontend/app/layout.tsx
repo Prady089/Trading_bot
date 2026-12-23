@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   title: "TradeBot",
   description: "Paper trading bot for NIFTY and BANKNIFTY futures and options",
   manifest: "/manifest.webmanifest",
-  icons: { icon: "/icon.svg", apple: "/icon.svg" },
+  icons: { icon: "/icon.svg", apple: "/apple-touch-icon.png" },
   appleWebApp: { capable: true, title: "TradeBot", statusBarStyle: "default" },
 };
 

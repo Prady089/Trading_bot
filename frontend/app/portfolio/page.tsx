@@ -7,7 +7,7 @@ import PositionList from "@/components/PositionList";
 import TradeList from "@/components/TradeList";
 import { useToast } from "@/components/Toast";
 import type { AccountTrade, EquityPoint, Group, Portfolio } from "@/lib/api";
-import { usePoll } from "@/lib/hooks";
+import { usePoll, useTradeLink } from "@/lib/hooks";
 import { GROUP_LABEL, money, pct, signedMoney, tone } from "@/lib/format";
 
 type Filter = "" | "auto" | "manual";
@@ -16,6 +16,7 @@ export default function PortfolioPage() {
   const [filter, setFilter] = useState<Filter>("");
   const pf = usePoll<Portfolio>("/api/portfolio", 15_000);
   const trades = usePoll<AccountTrade[]>(`/api/trades?limit=200${filter ? `&source=${filter}` : ""}`, 30_000);
+  useTradeLink(!!trades.data && !!pf.data);
   const equity = usePoll<EquityPoint[]>("/api/equity", 60_000);
   const { show, node: toast } = useToast();
   const p = pf.data;

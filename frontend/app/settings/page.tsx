@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import Notifications from "@/components/Notifications";
 import { useToast } from "@/components/Toast";
 import { api, API_URL, type AutoSwitch, type Bot } from "@/lib/api";
 import { usePoll } from "@/lib/hooks";
@@ -85,6 +86,8 @@ export default function SettingsPage() {
     <>
       <div className="page-head"><h1>Settings</h1></div>
       {bot.error && <div className="alert">Can&apos;t reach the backend: {bot.error}</div>}
+
+      <Notifications show={show} />
 
       <section className="card">
         <h2>Trading rules</h2>

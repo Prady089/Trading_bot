@@ -89,6 +89,10 @@ Railway runs `backend/` and redeploys on every push to `main`. Vercel runs `fron
 Railway address. The hosted copy starts with Auto on for both markets (`AUTO_ON_FIRST_START`): the Indian bot trades in NSE
 hours and the US bot in New York hours. Set `APP_API_KEY` on Railway. Keep `DB_PATH` on a volume, or trades are lost on redeploy.
 
+## Phone notifications
+Settings has a switch and a **Send test** button. One Web Push message per closed trade (`backend/app/push.py`), silent from
+11 PM to 7 AM India time. The keys are made on first start and kept in SQLite. On iPhone, add the app to the home screen first.
+
 ## Data limits (yfinance)
 1m bars: last 7 days · 5m/15m/30m: last 60 days · 1h: ~2 years · 1d: decades.
 

@@ -238,6 +238,14 @@ class Store:
             r["legs"] = json.loads(r["legs"]) if r.get("legs") else []
         return rows
 
+    def last_trade_id(self) -> int:
+        return self._rows("SELECT COALESCE(MAX(id), 0) n FROM trades")[0]["n"]
+
+    def closed_after(self, trade_id: int) -> list[dict]:
+        """Trades of the two practice accounts (not backtests) saved after this one."""
+        return self._rows("SELECT t.*, r.kind FROM trades t JOIN runs r ON r.id = t.run_id "
+                          "WHERE t.id > ? AND r.kind IN ('account', 'us_paper') ORDER BY t.id", (trade_id,))
+
     def equity(self, run_id: int) -> list[dict]:
         return self._rows("SELECT ts, equity FROM equity WHERE run_id=? ORDER BY ts", (run_id,))
 

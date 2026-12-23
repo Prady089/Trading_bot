@@ -143,6 +143,10 @@ class TrendBot:
         with self.lock:
             return any(self._replay(s)["shares"] for s in self.bars)
 
+    def trades(self) -> list[dict]:
+        with self.lock:
+            return [t for s in self.bars for t in self._replay(s)["trades"]]
+
     def summary(self) -> dict:
         with self.lock:
             rows = {s: self._replay(s) for s in FUNDS if s in self.bars}

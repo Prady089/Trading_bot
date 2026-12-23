@@ -16,6 +16,7 @@ from app.engine.backtest import run_backtest
 from app.live.service import AUTO_GROUPS, TradingService
 from app.live.shadow import ShadowRunner
 from app.predict.scanner import PROMOTE_IC_MARGIN, PROMOTE_MIN_CANDLES, Scanner
+from app.push import Notifier
 from app.storage.db import Store
 from app.strategies import INDEX_STRATEGIES
 from app.us.service import USService
@@ -29,6 +30,7 @@ options = OptionChainFeed()
 service = TradingService(feed, store, scanner, settings, options)
 shadow = ShadowRunner(feed, store, settings)
 us = USService(store)      # US practice account, in dollars
+notifier = Notifier(store, us.trend.trades)
 
 
 @asynccontextmanager
@@ -37,7 +39,9 @@ async def lifespan(_: FastAPI):
     service.start()
     shadow.start()
     us.start()
+    notifier.start()
     yield
+    notifier.stop()
     us.stop()
     options.stop()
     shadow.stop()
@@ -204,6 +208,40 @@ def kill_switch(req: KillRequest):
     us.block(req.on)                         # block both accounts first, then close both
     r = service.set_kill_switch(req.on)
     return {**r, "us": us.exit_all("kill switch") if req.on else None}
+
+
+# ---------- phone notifications ----------
+@app.get("/api/push/key")
+def push_key():
+    return {"key": notifier.keys["public"]}
+
+
+class PushSub(BaseModel):
+    endpoint: str
+    keys: dict[str, str] = Field(default_factory=dict)
+
+
+@app.post("/api/push/subscribe", dependencies=[Depends(require_key)])
+def push_subscribe(req: PushSub):
+    try:
+        notifier.subscribe(req.model_dump())
+    except ValueError as e:
+        raise bad_request(e) from e
+    return {"ok": True}
+
+
+@app.post("/api/push/unsubscribe", dependencies=[Depends(require_key)])
+def push_unsubscribe(req: PushSub):
+    notifier.unsubscribe(req.endpoint)
+    return {"ok": True}
+
+
+@app.post("/api/push/test", dependencies=[Depends(require_key)])
+def push_test(req: PushSub):
+    try:
+        return {"sent": notifier.test(req.endpoint)}
+    except ValueError as e:
+        raise bad_request(e) from e
 
 
 # ---------- US practice account ----------

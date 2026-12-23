@@ -6,7 +6,7 @@ export default function TradeList({ trades, empty = "No closed trades yet." }: {
   return (
     <ul className="list">
       {trades.map((t) => (
-        <li key={t.id} className="list-row">
+        <li key={t.id} id={`t-${t.id}`} className="list-row">
           <div className="list-main">
             <div>
               <strong>{t.symbol}</strong>{" "}

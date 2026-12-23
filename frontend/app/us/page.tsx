@@ -5,7 +5,7 @@ import SafetyControls from "@/components/SafetyControls";
 import USStockCard from "@/components/USStockCard";
 import { useToast } from "@/components/Toast";
 import { api, type USBoard, type USSettings } from "@/lib/api";
-import { usePoll } from "@/lib/hooks";
+import { usePoll, useTradeLink } from "@/lib/hooks";
 import { nyTime, pct, signedUsd, tone, usd } from "@/lib/format";
 
 const LIMITS: { key: "max_loss" | "max_daily_loss" | "max_trades"; label: string; help: string }[] = [
@@ -30,6 +30,7 @@ export default function USPage() {
   const { show, node: toast } = useToast();
   const [busy, setBusy] = useState(false);
   const b = board.data;
+  useTradeLink(!!b);
   const done = (m: string, ok: boolean) => { show(m, ok); board.reload(); };
 
   const send = async (path: string, method: string, body: object, msg: string) => {
@@ -216,7 +217,7 @@ export default function USPage() {
         {closed.length === 0 ? <div className="empty">No closed US trades yet.</div> : (
           <ul className="list">
             {closed.map((t) => (
-              <li key={t.key} className="list-row">
+              <li key={t.key} id={`t-${t.key}`} className="list-row">
                 <div className="list-main">
                   <div><strong>{t.symbol}</strong> <span className="pill">{t.qty} SHARE{t.qty === 1 ? "" : "S"}</span> <span className="pill">{(t.source || "").toUpperCase()}</span></div>
                   <div className="muted small">{usd(t.entry_price)} → {usd(t.exit_price)} · {t.exit_reason}</div>
