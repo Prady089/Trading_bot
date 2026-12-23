@@ -7,20 +7,17 @@ import "./mobile.css";
 
 export const metadata: Metadata = {
   title: "TradeBot",
-  description: "Paper trading bot for NSE: AI stock picks, auto and manual simulated trading",
+  description: "Paper trading bot for NIFTY and BANKNIFTY futures and options",
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon.svg", apple: "/icon.svg" },
-  appleWebApp: { capable: true, title: "TradeBot", statusBarStyle: "black-translucent" },
+  appleWebApp: { capable: true, title: "TradeBot", statusBarStyle: "default" },
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: [
-    { media: "(prefers-color-scheme: dark)", color: "#0b0f14" },
-    { media: "(prefers-color-scheme: light)", color: "#f6f7f9" },
-  ],
+  themeColor: "#ffffff",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

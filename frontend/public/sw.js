@@ -1,7 +1,7 @@
 // Service worker: cache the app shell so it opens instantly / offline.
 // API calls always go to the network (live trading data must never be stale).
-const CACHE = "tradebot-v2";
-const SHELL = ["/", "/trading", "/portfolio", "/settings", "/manifest.webmanifest", "/icon.svg"];
+const CACHE = "tradebot-v8";
+const SHELL = ["/", "/trading", "/us", "/portfolio", "/settings", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

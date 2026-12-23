@@ -32,7 +32,7 @@ export default function ConfigForm({
   const [meta, setMeta] = useState<Meta | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [strategy, setStrategy] = useState("opening_range");
-  const [symbols, setSymbols] = useState("");
+  const [symbols, setSymbols] = useState<string[]>([]);
   const [interval, setInterval_] = useState("15m");
   const [period, setPeriod] = useState("60d");
   const [sl, setSl] = useState("");
@@ -44,7 +44,7 @@ export default function ConfigForm({
         setMeta(m);
         const want = new URLSearchParams(window.location.search).get("strategy");
         if (want && m.strategies.some((s) => s.name === want)) setStrategy(want);
-        setSymbols(m.default_symbols.slice(0, 5).join(", "));
+        setSymbols(m.default_symbols);
         setSl(String(m.settings.default_stop_loss_pct));
         setTp(String(m.settings.default_take_profit_pct));
       })
@@ -64,7 +64,7 @@ export default function ConfigForm({
         e.preventDefault();
         onSubmit({
           strategy,
-          symbols: symbols.split(/[\s,]+/).map((s) => s.trim().toUpperCase()).filter(Boolean),
+          symbols,
           interval,
           ...(mode === "backtest" ? {
             period,
@@ -82,8 +82,11 @@ export default function ConfigForm({
       </label>
       {desc && <p className="muted small hint">{desc}</p>}
       <label className="wide">
-        NSE symbols
-        <input value={symbols} onChange={(e) => setSymbols(e.target.value)} placeholder="RELIANCE, TCS, INFY" />
+        Index futures (1 lot each)
+        <select value={symbols.join(",")} onChange={(e) => setSymbols(e.target.value.split(","))}>
+          <option value={meta?.default_symbols.join(",")}>NIFTY + BANKNIFTY</option>
+          {meta?.default_symbols.map((s) => <option key={s} value={s}>{s.replace("-FUT", "")}</option>)}
+        </select>
       </label>
       <label>
         Candle

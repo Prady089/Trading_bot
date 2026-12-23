@@ -75,7 +75,7 @@ def test_stop_loss_hits():
     assert r.trades[0].exit_price == pytest.approx(95)  # gapped through 99 stop -> filled at open
 
 
-@pytest.mark.parametrize("name", ["ema_crossover", "rsi_reversion", "opening_range", "supertrend", "vwap_pullback"])
+@pytest.mark.parametrize("name", ["ema_crossover", "rsi_reversion", "opening_range", "supertrend"])
 def test_builtin_strategies_run(name):
     import math
     bars = []
@@ -99,20 +99,20 @@ def test_supertrend_flips_with_trend():
     assert line[55] < c[55] and line[-1] > c[-1]       # line sits below price in uptrend, above in downtrend
 
 
-def test_vwap_pullback_buys_dip_to_vwap_in_uptrend():
-    from app.strategies import build_strategy
-    from app.strategies.base import History
-    from app.strategies.indicators import session_vwap
-    h = History()
-    prev = datetime(2026, 1, 5, tzinfo=IST)
-    for i, p in enumerate(range(100)):                 # prior day: steady uptrend for the EMAs
-        h.append(Bar("ABC", prev.replace(hour=9, minute=15) + timedelta(minutes=3 * i), 90 + p * 0.1,
-                     90 + p * 0.1 + 0.05, 90 + p * 0.1 - 0.05, 90 + p * 0.1, 1000))
-    day = datetime(2026, 1, 6, 9, 15, tzinfo=IST)
-    for i, p in enumerate([100, 101, 102, 103, 104, 104.5, 105]):
-        h.append(Bar("ABC", day + timedelta(minutes=15 * i), p, p + 0.3, p - 0.3, p, 1000))
-    vwap = session_vwap(h.today())
-    # 11:00 candle dips to VWAP and closes back above it
-    h.append(Bar("ABC", day + timedelta(minutes=105), 104, 104.2, vwap - 0.1, vwap + 0.4, 1000))
-    sig = build_strategy("vwap_pullback").on_bar(h, 0)
-    assert sig.direction == 1 and sig.stop_loss_pct and sig.take_profit_pct == pytest.approx(sig.stop_loss_pct * 2, rel=0.01)
+def test_index_future_backtest_trades_one_lot_on_margin():
+    s = Settings(initial_capital=500_000, slippage_bps=0, default_stop_loss_pct=50, default_take_profit_pct=500)
+    bars = {"NIFTY-FUT": day_bars("NIFTY-FUT", datetime(2026, 1, 5), [25_000, 25_100, 25_200, 25_200])}
+    (t,) = run_on_bars(bars, "always_long", {}, "15m", s).trades
+    assert t.qty == 65 and t.gross_pnl == pytest.approx(100 * 65)
+    assert not run_on_bars(bars, "always_long", {}, "15m", s.with_overrides(initial_capital=100_000)).trades
+
+
+def test_reentry_is_not_marked_at_an_old_price():
+    from app.broker.simulated import SimulatedBroker
+    from app.models import Order
+    now, b = datetime(2026, 1, 5, tzinfo=IST), SimulatedBroker(100_000, IndianEquityCosts(), 0)
+    b.market_order(Order("X", Side.BUY, 10, True, "", now), 1000, now)
+    b.close_position("X", 1000, now, "")
+    before = b.equity()
+    b.market_order(Order("X", Side.BUY, 10, True, "", now), 1100, now)
+    assert before - b.equity() < 20      # only the entry charges

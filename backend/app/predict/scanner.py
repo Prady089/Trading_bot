@@ -1,10 +1,10 @@
-"""Scanner: downloads NIFTY 50 + index candles, retrains every model variant, ranks stocks.
+"""Scanner: forecasts NIFTY and BANKNIFTY one hour ahead. Stock candles are training data only.
 
 Champion / challenger:
 - Every model in MODEL_SPECS is retrained each refresh and scored by walk-forward testing.
-- Every model's forecasts are written to a log and scored one hour later against what the stock
+- Every model's forecasts are written to a log and scored one hour later against what the index
   actually did. That live record is the only honest measure of whether a model works.
-- The CHAMPION's forecasts drive the app (top picks, Auto bot). A challenger replaces it only after
+- The CHAMPION's forecasts drive the app (Trading tab, Auto bot). A challenger replaces it only after
   beating it on live forecasts over the same candles (see `maybe_promote`), or by manual choice.
 """
 from __future__ import annotations
@@ -25,9 +25,9 @@ log = logging.getLogger("scanner")
 
 INDICES = ["NIFTY", "BANKNIFTY"]          # forecast and scored, tradable as futures
 CONTEXT = ["NIFTY", "BANKNIFTY", "INDIAVIX"]
-PROMOTE_MIN_CANDLES = 150                 # ~1.5 weeks of live forecasts before a model can be promoted
-PROMOTE_IC_MARGIN = 0.02                  # challenger must beat the champion's live IC by this much
-LEADERBOARD_DAYS = 15
+PROMOTE_MIN_CANDLES = 250                 # ~2.5 weeks; only 2 (correlated) indices are scored per candle
+PROMOTE_IC_MARGIN = 0.05                  # challenger must beat the champion's live IC by this much
+LEADERBOARD_DAYS = 30
 
 
 class Scanner:
@@ -86,38 +86,35 @@ class Scanner:
         frames = {s: build_features(data[s.upper()], ctx) for s in self.universe if len(data.get(s.upper(), [])) > 40}
         index_frames = {s: build_features(data[s], ctx) for s in INDICES if len(data.get(s, [])) > 40}
         if self.store is not None:
-            self._resolve({**frames, **index_frames}, now)
+            self._resolve({**frames, **index_frames}, now)   # frames: closes out old stock forecasts too
 
+        if not index_frames:
+            raise ValueError("No index candles available")
         champion = self.champion
         runs: dict[str, dict] = {}
         for name in available_models():
             try:
                 m = make_model(name)
-                stats = m.fit(frames)
-                runs[name] = {"stats": stats, "stocks": m.predict_latest(frames),
-                              "index": m.predict_latest(index_frames) if index_frames else []}
+                stats = m.fit(frames or index_frames, index_frames)
+                runs[name] = {"stats": stats, "index": m.predict_latest(index_frames)}
             except Exception as e:  # noqa: BLE001 - one broken challenger must not take down the app
                 log.exception("model %s failed", name)
                 if name == champion:
                     raise
                 runs[name] = {"error": str(e)}
         live = runs[champion]
-        data_as_of = max((s["as_of"] for s in live["stocks"]), default=None)
+        by_model = lambda sym: {k: next((x["predicted_return_pct"] for x in v.get("index", []) if x["symbol"] == sym), None)
+                                for k, v in runs.items()}
+        data_as_of = max((s["as_of"] for s in live["index"]), default=None)
         self.result = {
             "generated_at": datetime.now(IST).isoformat(timespec="seconds"),
             "data_as_of": data_as_of,
-            "universe_size": len(self.universe),
-            "stocks_scored": len(live["stocks"]),
-            "missing": sorted(s for s in self.universe if s not in frames),
+            "training_symbols": len(frames),
             "context_available": ctx is not None,
             "champion": champion,
             "model": live["stats"],
             "models": {k: v.get("stats", {"error": v.get("error")}) for k, v in runs.items()},
-            "stocks": live["stocks"],
-            "index": {i["symbol"]: {**i, "by_model": {k: next((x["predicted_return_pct"] for x in v.get("index", [])
-                                                                if x["symbol"] == i["symbol"]), None)
-                                                      for k, v in runs.items()}}
-                      for i in live["index"]},
+            "index": {i["symbol"]: {**i, "by_model": by_model(i["symbol"])} for i in live["index"]},
         }
         if self.store is not None:
             for name, r in runs.items():
@@ -129,9 +126,7 @@ class Scanner:
     def _log(self, name: str, run: dict, data_as_of: str | None, now: datetime) -> None:
         self.store.add_model_run(run["stats"], data_as_of)
         today = now.date().isoformat()
-        rows = [(s["as_of"], s["symbol"], name, i + 1, s["last_price"], s["predicted_return_pct"],
-                 run["stats"]["trained_at"]) for i, s in enumerate(x for x in run["stocks"] if x["as_of"][:10] == today)]
-        rows += [(s["as_of"], s["symbol"], name, 0, s["last_price"], s["predicted_return_pct"],
+        rows = [(s["as_of"], s["symbol"], name, 0, s["last_price"], s["predicted_return_pct"],
                   run["stats"]["trained_at"]) for s in run["index"] if s["as_of"][:10] == today]
         self.store.add_predictions(rows)
 
@@ -159,7 +154,7 @@ class Scanner:
         if self.store is None:
             return []
         models = list(available_models())
-        rows = {m: [r for r in self.store.resolved_predictions(self._since(days), m) if r["rank"] > 0] for m in models}
+        rows = {m: self.store.resolved_predictions(self._since(days), m) for m in models}
         common = set.intersection(*({r["bar_ts"] for r in rs} for rs in rows.values())) if rows else set()
         latest = {m: (self.store.model_runs(1, m) or [{}])[-1] for m in models}
         champ = self.champion
@@ -170,8 +165,8 @@ class Scanner:
                 "model": m, "description": kind_desc, "champion": m == champ,
                 "live": _score([r for r in rows[m] if r["bar_ts"] in common]),
                 "walk_forward": {k: latest[m].get(k) for k in (
-                    "direction_accuracy_pct", "always_up_pct", "information_coefficient", "top5_avg_return_pct",
-                    "market_avg_return_pct", "fold_ic", "trained_at")},
+                    "direction_accuracy_pct", "always_up_pct", "information_coefficient", "follow_return_pct",
+                    "fold_ic", "trained_at")},
             })
         return out
 
@@ -187,7 +182,7 @@ class Scanner:
             if m == champ or s["information_coefficient"] is None or s["candles"] < PROMOTE_MIN_CANDLES:
                 continue
             beats = (s["information_coefficient"] >= c["information_coefficient"] + PROMOTE_IC_MARGIN
-                     and (s["top5_avg_return_pct"] or 0) >= (c["top5_avg_return_pct"] or 0))
+                     and s["follow_return_pct"] > max(0, c["follow_return_pct"]))
             if beats and (best is None or s["information_coefficient"] > board[best]["information_coefficient"]):
                 best = m
         if best:
@@ -201,15 +196,13 @@ class Scanner:
             return {}
         model = model or self.champion
         rows = self.store.resolved_predictions(self._since(days), model)
-        stock_rows = [r for r in rows if r["rank"] > 0]
-        out = {"model": model, "counts": self.store.prediction_counts(model), **_score(stock_rows)}
+        out = {"model": model, "counts": self.store.prediction_counts(model), **_score(rows)}
         by_day: dict[str, list[dict]] = {}
-        for r in stock_rows:
+        for r in rows:
             by_day.setdefault(r["bar_ts"][:10], []).append(r)
         out["by_day"] = [{"day": d, **_score(rs)} for d, rs in sorted(by_day.items())]
-        out["recent_top_picks"] = [
-            {k: r[k] for k in ("bar_ts", "symbol", "rank", "price", "predicted_return_pct", "actual_return_pct")}
-            for r in reversed(stock_rows) if r["rank"] <= 5][:25]
+        out["recent"] = [{k: r[k] for k in ("bar_ts", "symbol", "price", "predicted_return_pct", "actual_return_pct")}
+                         for r in reversed(rows)][:25]
         out["index"] = {s: _direction([r for r in rows if r["symbol"] == s]) for s in INDICES}
         return out
 
@@ -217,8 +210,6 @@ class Scanner:
         if not self.refreshing:
             threading.Thread(target=self.refresh, name="scanner", daemon=True).start()
 
-    def top(self, n: int) -> list[dict]:
-        return (self.result or {}).get("stocks", [])[:n]
 
 
 def _direction(rows: list[dict]) -> dict:
@@ -232,12 +223,10 @@ def _direction(rows: list[dict]) -> dict:
 def _score(rows: list[dict]) -> dict:
     if not rows:
         return {"forecasts": 0, "candles": 0, "direction_accuracy_pct": None, "always_up_pct": None,
-                "information_coefficient": None, "top5_avg_return_pct": None, "top5_hit_rate_pct": None,
-                "market_avg_return_pct": None}
+                "information_coefficient": None, "follow_return_pct": None}
     p = np.array([r["predicted_return_pct"] for r in rows])
     a = np.array([r["actual_return_pct"] for r in rows])
     nz = a != 0
-    top = np.array([0 < r["rank"] <= 5 for r in rows])
     return {
         "forecasts": len(rows),
         "candles": len({r["bar_ts"] for r in rows}),
@@ -245,7 +234,5 @@ def _score(rows: list[dict]) -> dict:
         "always_up_pct": round(float((a[nz] > 0).mean() * 100), 1) if nz.any() else None,
         "information_coefficient": round(float(np.corrcoef(p, a)[0, 1]), 3)
         if len(rows) > 2 and p.std() > 0 and a.std() > 0 else None,
-        "top5_avg_return_pct": round(float(a[top].mean()), 3) if top.any() else None,
-        "top5_hit_rate_pct": round(float((a[top] > 0).mean() * 100), 1) if top.any() else None,
-        "market_avg_return_pct": round(float(a.mean()), 3),
+        "follow_return_pct": round(float((np.sign(p) * a).mean()), 4),
     }

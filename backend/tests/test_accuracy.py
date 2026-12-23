@@ -30,6 +30,8 @@ class Feed15(DataFeed):
                     out.append(Bar(sym, day + timedelta(minutes=15 * i), o, max(o, p) * 1.001,
                                    min(o, p) * 0.999, p, 1000 + rng.integers(0, 500)))
             self.bars[sym] = out
+        for sym, base in (("NIFTY", "AAA"), ("BANKNIFTY", "BBB"), ("INDIAVIX", "CCC")):
+            self.bars[sym] = [Bar(sym, b.ts, b.open, b.high, b.low, b.close, 0) for b in self.bars[base]]
 
     def history(self, symbol, interval, period):
         return self.bars.get(symbol, [])
@@ -47,16 +49,16 @@ def test_forecasts_logged_and_scored(tmp_path):
     assert sc.error is None
     # 10:45 is the last completed candle at 11:01 (11:00 is still forming and must be ignored).
     assert sc.result["data_as_of"].startswith("2026-01-10T10:45")
-    assert store.prediction_counts("ridge_base") == {"total": 6, "resolved": 0, "scans": 1}
+    assert store.prediction_counts("ridge_base") == {"total": 2, "resolved": 0, "scans": 1}   # indices only, never stocks
     n_models = len(sc.result["models"])
-    assert n_models >= 2 and store.prediction_counts()["total"] == 6 * n_models
+    assert n_models >= 2 and store.prediction_counts()["total"] == 2 * n_models
 
     now["t"] = datetime(2026, 1, 10, 12, 1, tzinfo=IST)  # 11:45 candle (= 10:45 + 1h) has closed
     sc.refresh()
     acc = sc.live_accuracy()
-    assert acc["forecasts"] == 6 and acc["candles"] == 1
-    r = next(x for x in store.resolved_predictions() if x["symbol"] == "AAA")
-    c = {b.ts: b.close for b in feed.bars["AAA"]}
+    assert acc["forecasts"] == 2 and acc["candles"] == 1
+    r = next(x for x in store.resolved_predictions() if x["symbol"] == "NIFTY")
+    c = {b.ts: b.close for b in feed.bars["NIFTY"]}
     t0 = datetime(2026, 1, 10, 10, 45, tzinfo=IST)
     assert abs(r["actual_return_pct"] - (c[t0 + timedelta(hours=1)] / c[t0] - 1) * 100) < 1e-3
     assert len(store.model_runs()) == 2 * n_models
@@ -64,7 +66,7 @@ def test_forecasts_logged_and_scored(tmp_path):
 
 
 def test_trade_model_correct():
-    base = {"entry_price": 100.0, "qty": 10, "net_pnl": 5.0, "exit_price": 101.0}
+    base = {"entry_spot": 100.0, "exit_spot": 101.0, "margin": 1000.0, "net_pnl": 5.0}
     assert with_return({**base, "predicted_return_pct": 0.2})["model_correct"] is True
     assert with_return({**base, "predicted_return_pct": -0.2})["model_correct"] is False
     assert with_return({**base, "predicted_return_pct": None})["model_correct"] is None
@@ -72,21 +74,20 @@ def test_trade_model_correct():
 
 def test_real_scanner_has_service_interface():
     """The live service calls these on the real Scanner; keep them in sync with FakeScanner."""
-    for name in ("refresh", "refresh_async", "top", "refreshing", "result", "live_accuracy"):
+    for name in ("refresh", "refresh_async", "refreshing", "result", "live_accuracy"):
         assert hasattr(Scanner(Feed15(days=1), ["AAA"]), name), name
 
 
 def test_context_features_and_index_forecasts(tmp_path):
     """With NIFTY/BANKNIFTY/VIX candles present, context features are filled and indices get forecasts."""
     feed = Feed15()
-    for sym, base in (("NIFTY", "AAA"), ("BANKNIFTY", "BBB"), ("INDIAVIX", "CCC")):
-        feed.bars[sym] = [Bar(sym, b.ts, b.open, b.high, b.low, b.close, 0) for b in feed.bars[base]]
     store = Store(str(tmp_path / "c.db"))
     sc = Scanner(feed, list(Feed15.SYMS), store=store, clock=lambda: datetime(2026, 1, 10, 11, 1, tzinfo=IST))
     sc.refresh()
     assert sc.error is None and sc.result["context_available"]
     assert set(sc.result["index"]) == {"NIFTY", "BANKNIFTY"}
-    assert store.prediction_counts("ridge_ctx")["total"] == 6 + 2  # 6 stocks + 2 indices
+    assert store.prediction_counts("ridge_ctx")["total"] == 2
+    assert sc.result["training_symbols"] == 6 and "stocks" not in sc.result
 
 
 def test_walk_forward_has_purge_gap():

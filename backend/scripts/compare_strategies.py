@@ -1,6 +1,6 @@
 """Compare every strategy on the same data, with full NSE charges, and check consistency over time.
 
-    python -m scripts.compare_strategies                    # 15m/60d and 1h/730d on NIFTY 50
+    python -m scripts.compare_strategies                    # 15m/60d and 1h/730d on index futures (1 lot)
     python -m scripts.compare_strategies --interval 1h --period 730d --json out.json
 
 A strategy is only interesting if it is net profitable after charges AND profitable in most
@@ -14,10 +14,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.config import NIFTY_50, settings  # noqa: E402
+from app.config import DEFAULT_SYMBOLS, settings  # noqa: E402
 from app.data.feed import YFinanceFeed  # noqa: E402
 from app.engine.backtest import run_on_bars  # noqa: E402
-from app.strategies import REGISTRY  # noqa: E402
+from app.strategies import INDEX_STRATEGIES  # noqa: E402
 
 
 def period_key(ts, interval: str) -> str:
@@ -77,13 +77,13 @@ def main() -> None:
     feed = YFinanceFeed(s)
     out = []
     for interval, period in runs:
-        bars = {k: v for k, v in feed.history_many(NIFTY_50, interval, period).items() if v}
+        bars = {k: v for k, v in feed.history_many(DEFAULT_SYMBOLS, interval, period).items() if v}
         n = sum(len(v) for v in bars.values())
         first = min(v[0].ts for v in bars.values()).date()
         last = max(v[-1].ts for v in bars.values()).date()
-        print(f"== {interval} | {len(bars)} stocks | {n:,} candles | {first} to {last} | "
+        print(f"== {interval} | {', '.join(bars)} | {n:,} candles | {first} to {last} | "
               f"capital Rs {s.initial_capital:,.0f} | full charges + {s.slippage_bps} bps slippage ==")
-        rows = evaluate(bars, interval, s, list(REGISTRY))
+        rows = evaluate(bars, interval, s, list(INDEX_STRATEGIES))
         show(rows)
         out += rows
     if a.json:

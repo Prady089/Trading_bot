@@ -5,6 +5,7 @@ They change from time to time - verify against your broker's charges page.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 from app.models import Side
@@ -58,7 +59,7 @@ class IndianFuturesCosts:
     """
     brokerage_flat: float = 20.0
     brokerage_pct: float = 0.03
-    stt_sell_pct: float = float(__import__("os").getenv("FUT_STT_SELL_PCT", 0.05))
+    stt_sell_pct: float = float(os.getenv("FUT_STT_SELL_PCT", 0.05))
     EXCHANGE_TXN_PCT = 0.00173           # NSE futures
     SEBI_FEE_PER_CRORE = 10.0
     STAMP_BUY_PCT = 0.002
@@ -78,3 +79,23 @@ class IndianFuturesCosts:
 
     def charges(self, side: Side, price: float, qty: int) -> float:
         return round(self.breakdown(side, price, qty)["total"], 2)
+
+
+@dataclass(frozen=True)
+class IndianOptionsCosts:
+    """NSE index option charges per executed order (discount broker), on the PREMIUM, not contract value.
+    STT on sold options: 0.15% proposed in Budget 2026 (was 0.1%). Override with OPT_STT_SELL_PCT."""
+    brokerage_flat: float = 20.0
+    stt_sell_pct: float = float(os.getenv("OPT_STT_SELL_PCT", 0.15))
+    EXCHANGE_TXN_PCT = 0.03503           # NSE options
+    SEBI_FEE_PER_CRORE = 10.0
+    STAMP_BUY_PCT = 0.003
+    GST_PCT = 18.0
+
+    def charges(self, side: Side, price: float, qty: int) -> float:
+        turnover = price * qty
+        exchange = turnover * self.EXCHANGE_TXN_PCT / 100
+        sebi = turnover * self.SEBI_FEE_PER_CRORE / 1e7
+        gst = (self.brokerage_flat + exchange + sebi) * self.GST_PCT / 100
+        tax = turnover * (self.stt_sell_pct if side == Side.SELL else self.STAMP_BUY_PCT) / 100
+        return round(self.brokerage_flat + exchange + sebi + gst + tax, 2)

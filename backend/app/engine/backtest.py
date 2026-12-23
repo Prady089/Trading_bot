@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from itertools import groupby
 
-from app.broker.costs import IndianEquityCosts
+from app.broker.costs import IndianEquityCosts, IndianFuturesCosts
 from app.broker.simulated import SimulatedBroker
-from app.config import Settings
+from app.config import FUTURES, FUTURES_MARGIN_PCT, Settings
 from app.data.feed import INTERVAL_MINUTES, DataFeed
 from app.engine.core import TradingEngine
 from app.engine.metrics import compute_metrics
@@ -28,6 +28,8 @@ def make_engine(strategy_name: str, params: dict, interval: str, s: Settings) ->
     broker = SimulatedBroker(s.initial_capital,
                              IndianEquityCosts(product="intraday" if intraday else "delivery"),
                              s.slippage_bps, s.margin_rate)
+    for sym in FUTURES:
+        broker.instruments[sym] = (FUTURES_MARGIN_PCT / 100, IndianFuturesCosts())
     return TradingEngine(build_strategy(strategy_name, params, s.allow_short), broker,
                          RiskManager(s), s, INTERVAL_MINUTES[interval], intraday)
 

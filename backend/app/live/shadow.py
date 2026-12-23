@@ -3,7 +3,8 @@
 Each account is rebuilt by replaying every completed candle since the account's start date through
 the same engine the backtester uses (fills at the next candle's open, full charges, stops, 15:15
 square-off). Replaying instead of saving engine state means a server restart can never corrupt or
-skip anything, and live results are exactly comparable with backtests. Candles before the start date
+skip anything, and live results are exactly comparable with backtests. Every completed candle is kept
+in SQLite, so the replay still reaches the start date after Yahoo drops data older than 60 days. Candles before the start date
 only warm up the indicators; they never trade.
 """
 from __future__ import annotations
@@ -14,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from itertools import groupby
 
-from app.config import IST, NIFTY_50, Settings
+from app.config import FUTURES, IST, Settings
 from app.data.feed import INTERVAL_MINUTES, DataFeed
 from app.engine.backtest import make_engine
 from app.engine.metrics import compute_metrics
@@ -28,22 +29,21 @@ class ShadowSpec:
     id: str
     title: str
     strategy: str
-    interval: str          # "15m" intraday or "1d" swing
+    interval: str          # candle size
     history: str           # how much data to download (warm-up + test period)
     params: dict = field(default_factory=dict)
     overrides: dict = field(default_factory=dict)
     note: str = ""
 
 
+# One stopped-out futures lot loses 1-3% of the account, so the daily loss halt is wider than for stocks.
+_FUT = {"max_daily_loss_pct": 6.0}
 SPECS = [
-    ShadowSpec("supertrend_15m", "Supertrend (intraday)", "supertrend", "15m", "60d",
-               note="15-min candles, long and short, squared off by 15:15."),
-    ShadowSpec("opening_range_15m", "Opening range breakout (intraday)", "opening_range", "15m", "60d",
-               note="Breakout of the first 30 minutes, one trade per stock per day."),
-    ShadowSpec("ema_swing_1d", "EMA 20/50 swing (daily)", "ema_crossover", "1d", "2y",
-               params={"fast": 20, "slow": 50},
-               overrides={"allow_short": False, "default_stop_loss_pct": 12.0, "default_take_profit_pct": 1000.0},
-               note="Daily candles, long only, holds for weeks. Delivery charges. Fills show a day late."),
+    ShadowSpec("fut_supertrend_15m", "Supertrend (intraday)", "supertrend", "15m", "60d", overrides=_FUT,
+               note="15-min candles, long and short, 1 lot per index, squared off by 15:15."),
+    ShadowSpec("fut_opening_range_15m", "Opening range breakout (intraday)", "opening_range", "15m", "60d",
+               overrides={**_FUT, "default_stop_loss_pct": 0.5, "default_take_profit_pct": 1.0},
+               note="Breakout of the first 30 minutes, 1 lot, one trade per index per day."),
 ]
 
 CAPITAL = 500_000.0
@@ -55,7 +55,7 @@ class ShadowRunner:
 
     def __init__(self, feed: DataFeed, store: Store, s: Settings, universe: list[str] | None = None):
         self.feed, self.store, self.s = feed, store, s
-        self.universe = universe or NIFTY_50
+        self.universe = universe or list(FUTURES)
         self.clock = lambda: datetime.now(IST)
         self.results: dict[str, dict] = {}
         self.updated_at: datetime | None = None
@@ -110,22 +110,29 @@ class ShadowRunner:
             for sp in SPECS:
                 key = (sp.interval, sp.history)
                 if key not in data:
-                    data[key] = self.feed.history_many(self.universe, sp.interval, sp.history)
+                    data[key] = self._candles(sp, now)
                 self.results[sp.id] = self.run_one(sp, data[key], now)
             self.updated_at, self.error = now, None
             return self.results
         finally:
             self._busy.release()
 
+    @staticmethod
+    def _done(b, interval: str, now: datetime) -> bool:
+        if interval == "1d":
+            return b.ts.date() < now.date()          # today's daily candle is still forming
+        return b.ts + timedelta(minutes=INTERVAL_MINUTES[interval]) <= now
+
+    def _candles(self, sp: ShadowSpec, now: datetime) -> dict:
+        """Save newly completed candles, then return everything saved so far."""
+        for bars in self.feed.history_many(self.universe, sp.interval, sp.history).values():
+            self.store.add_candles(sp.interval, [b for b in bars if self._done(b, sp.interval, now)])
+        return {sym: self.store.candles(sym, sp.interval) for sym in self.universe}
+
     def run_one(self, sp: ShadowSpec, bars_by_symbol: dict, now: datetime) -> dict:
         s = self.s.with_overrides(initial_capital=CAPITAL, **sp.overrides)
         start = self.starts[sp.id]
-        step = timedelta(minutes=INTERVAL_MINUTES[sp.interval])
-        if sp.interval == "1d":
-            done = lambda b: b.ts.date() < now.date()          # today's daily candle is still forming
-        else:
-            done = lambda b: b.ts + step <= now
-        bars = sorted((b for v in bars_by_symbol.values() for b in v if done(b)), key=lambda b: (b.ts, b.symbol))
+        bars = sorted((b for v in bars_by_symbol.values() for b in v if self._done(b, sp.interval, now)), key=lambda b: (b.ts, b.symbol))
         engine = make_engine(sp.strategy, sp.params, sp.interval, s)
         equity: list[tuple[str, float]] = []
         for ts, group in groupby(bars, key=lambda b: b.ts):

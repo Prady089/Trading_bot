@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.config import IST
-from app.models import Trade
+from app.models import Bar, Trade
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -69,6 +69,12 @@ CREATE TABLE IF NOT EXISTS model_runs (
     top5_avg_return_pct REAL, top5_hit_rate_pct REAL, market_avg_return_pct REAL,
     model TEXT DEFAULT 'ridge_base', always_up_pct REAL, fold_ic TEXT
 );
+-- Candles kept for the strategy race, because Yahoo only serves the last 60 days of 15m data.
+CREATE TABLE IF NOT EXISTS candles (
+    symbol TEXT NOT NULL, interval TEXT NOT NULL, ts TEXT NOT NULL,
+    open REAL, high REAL, low REAL, close REAL, volume REAL,
+    PRIMARY KEY (symbol, interval, ts)
+);
 CREATE INDEX IF NOT EXISTS ix_pred_unresolved ON predictions(resolved_at, bar_ts);
 CREATE INDEX IF NOT EXISTS ix_trades_run ON trades(run_id);
 CREATE INDEX IF NOT EXISTS ix_equity_run ON equity(run_id, ts);
@@ -78,6 +84,11 @@ CREATE INDEX IF NOT EXISTS ix_events_run ON events(run_id, id);
 TRADE_COLS = ["symbol", "direction", "qty", "entry_ts", "entry_price", "exit_ts", "exit_price",
               "gross_pnl", "charges", "net_pnl", "entry_reason", "exit_reason", "source",
               "predicted_return_pct"]
+
+
+# Extra trade columns for derivatives (NULL on old stock trades and backtests).
+DERIV_COLS = {"underlying": "TEXT", "strategy": "TEXT", "lots": "INTEGER", "margin": "REAL",
+              "entry_spot": "REAL", "exit_spot": "REAL", "legs": "TEXT"}
 
 
 def _now() -> str:
@@ -96,6 +107,9 @@ class Store:
                 c.execute("ALTER TABLE trades ADD COLUMN source TEXT DEFAULT ''")
             if "predicted_return_pct" not in cols:
                 c.execute("ALTER TABLE trades ADD COLUMN predicted_return_pct REAL")
+            for col, typ in DERIV_COLS.items():
+                if col not in cols:
+                    c.execute(f"ALTER TABLE trades ADD COLUMN {col} {typ}")
             self._migrate_models(c)
 
     @staticmethod
@@ -118,13 +132,14 @@ class Store:
                 CREATE INDEX IF NOT EXISTS ix_pred_unresolved ON predictions(resolved_at, bar_ts);
             """)
         mcols = {r[1] for r in c.execute("PRAGMA table_info(model_runs)")}
-        for col, typ in (("model", "TEXT DEFAULT 'ridge_base'"), ("always_up_pct", "REAL"), ("fold_ic", "TEXT")):
+        for col, typ in (("model", "TEXT DEFAULT 'ridge_base'"), ("always_up_pct", "REAL"), ("fold_ic", "TEXT"),
+                         ("follow_return_pct", "REAL")):
             if col not in mcols:
                 c.execute(f"ALTER TABLE model_runs ADD COLUMN {col} {typ}")
         c.execute("CREATE INDEX IF NOT EXISTS ix_pred_model ON predictions(model, bar_ts)")
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, timeout=10)
+        c = sqlite3.connect(self.path, timeout=30)
         c.row_factory = sqlite3.Row
         return c
 
@@ -195,6 +210,21 @@ class Store:
         self._many(f"INSERT INTO trades(run_id,{','.join(TRADE_COLS)}) VALUES ({','.join('?' * (len(TRADE_COLS) + 1))})",
                    [(run_id, *[t.to_dict()[c] for c in TRADE_COLS]) for t in trades])
 
+    def add_deriv_trades(self, run_id: int, trades: list[dict]) -> None:
+        cols = [*TRADE_COLS, *DERIV_COLS]
+        self._many(f"INSERT INTO trades(run_id,{','.join(cols)}) VALUES ({','.join('?' * (len(cols) + 1))})",
+                   [(run_id, *[json.dumps(t[c]) if c == "legs" else t[c] for c in cols]) for t in trades])
+
+    # ---------- candles ----------
+    def add_candles(self, interval: str, bars: list[Bar]) -> None:
+        """First version of a completed candle wins, so replayed history never changes."""
+        self._many("INSERT OR IGNORE INTO candles VALUES (?,?,?,?,?,?,?,?)",
+                   [(b.symbol, interval, b.ts.isoformat(), b.open, b.high, b.low, b.close, b.volume) for b in bars])
+
+    def candles(self, symbol: str, interval: str) -> list[Bar]:
+        return [Bar(r["symbol"], datetime.fromisoformat(r["ts"]), r["open"], r["high"], r["low"], r["close"], r["volume"])
+                for r in self._rows("SELECT * FROM candles WHERE symbol=? AND interval=? ORDER BY ts", (symbol, interval))]
+
     def add_equity(self, run_id: int, points: list[tuple[str, float]]) -> None:
         self._many("INSERT INTO equity(run_id,ts,equity) VALUES (?,?,?)", [(run_id, ts, e) for ts, e in points])
 
@@ -203,7 +233,10 @@ class Store:
                    [(run_id, *e) for e in events])
 
     def trades(self, run_id: int) -> list[dict]:
-        return self._rows("SELECT * FROM trades WHERE run_id=? ORDER BY exit_ts", (run_id,))
+        rows = self._rows("SELECT * FROM trades WHERE run_id=? ORDER BY exit_ts, id", (run_id,))
+        for r in rows:
+            r["legs"] = json.loads(r["legs"]) if r.get("legs") else []
+        return rows
 
     def equity(self, run_id: int) -> list[dict]:
         return self._rows("SELECT ts, equity FROM equity WHERE run_id=? ORDER BY ts", (run_id,))
@@ -229,7 +262,7 @@ class Store:
                    [(a, now, ts, sym) for a, ts, sym in rows])
 
     def resolved_predictions(self, since: str | None = None, model: str | None = None) -> list[dict]:
-        sql = "SELECT * FROM predictions WHERE actual_return_pct IS NOT NULL"
+        sql = "SELECT * FROM predictions WHERE actual_return_pct IS NOT NULL AND rank = 0"  # rank 0 = index
         args: list = []
         if since:
             sql += " AND bar_ts >= ?"
@@ -240,24 +273,25 @@ class Store:
         return self._rows(sql + " ORDER BY bar_ts, rank", tuple(args))
 
     def prediction_counts(self, model: str | None = None) -> dict:
-        where, args = ("WHERE model = ?", (model,)) if model else ("", ())
+        where, args = ("WHERE rank = 0 AND model = ?", (model,)) if model else ("WHERE rank = 0", ())
         r = self._rows("SELECT COUNT(*) n, SUM(actual_return_pct IS NOT NULL) resolved, "
                        f"COUNT(DISTINCT bar_ts) scans FROM predictions {where}", args)[0]
         return {"total": r["n"] or 0, "resolved": r["resolved"] or 0, "scans": r["scans"] or 0}
 
     def add_model_run(self, stats: dict, data_as_of: str | None) -> None:
         self._exec("INSERT INTO model_runs(trained_at,data_as_of,train_rows,test_rows,direction_accuracy_pct,"
-                   "information_coefficient,top5_avg_return_pct,top5_hit_rate_pct,market_avg_return_pct,"
-                   "model,always_up_pct,fold_ic) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                   "information_coefficient,follow_return_pct,"
+                   "model,always_up_pct,fold_ic) VALUES (?,?,?,?,?,?,?,?,?,?)",
                    (stats["trained_at"], data_as_of, stats["train_rows"], stats["test_rows"],
                     stats["direction_accuracy_pct"], stats["information_coefficient"],
-                    stats["top5_avg_return_pct"], stats["top5_hit_rate_pct"], stats["market_avg_return_pct"],
+                    stats["follow_return_pct"],
                     stats.get("model", "ridge_base"), stats.get("always_up_pct"),
                     json.dumps(stats.get("fold_ic", []))))
 
     def model_runs(self, limit: int = 100, model: str | None = None) -> list[dict]:
-        where, args = ("WHERE model = ?", (model, limit)) if model else ("", (limit,))
-        rows = self._rows(f"SELECT * FROM model_runs {where} ORDER BY id DESC LIMIT ?", args)
+        # Rows without follow_return_pct are from when models were scored on stocks: not comparable.
+        where, args = ("AND model = ?", (model, limit)) if model else ("", (limit,))
+        rows = self._rows(f"SELECT * FROM model_runs WHERE follow_return_pct IS NOT NULL {where} ORDER BY id DESC LIMIT ?", args)
         for r in rows:
             r["fold_ic"] = json.loads(r["fold_ic"]) if r.get("fold_ic") else []
         return list(reversed(rows))

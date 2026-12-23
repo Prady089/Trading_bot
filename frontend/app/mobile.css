@@ -20,7 +20,7 @@
   border-top: 1px solid var(--border);
   padding-bottom: env(safe-area-inset-bottom);
 }
-.tabbar-inner { max-width: 720px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); }
+.tabbar-inner { max-width: 720px; margin: 0 auto; display: grid; grid-template-columns: repeat(6, 1fr); }
 .tab {
   display: flex; flex-direction: column; align-items: center; gap: 2px;
   padding: 8px 0 10px; color: var(--muted); font-size: 0.72rem; font-weight: 600; min-height: 56px;
@@ -42,6 +42,9 @@ a.card:hover { text-decoration: none; border-color: var(--accent); }
 }
 .segmented button.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15); }
 .segmented.small-seg button { padding: 5px 10px; min-height: 30px; font-size: 0.8rem; }
+
+/* tabs directly above a list of cards */
+.segmented.small-seg:has(+ .pick), .segmented.small-seg:has(+ .empty) { margin: 6px 0 10px; }
 
 /* ---------- hero / stats ---------- */
 .mini-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; margin-top: 14px; }
@@ -71,7 +74,7 @@ a.card.bot-card { display: flex; align-items: center; justify-content: space-bet
 .pick-sym { font-weight: 700; }
 .pick-pred { display: flex; flex-direction: column; align-items: flex-end; }
 .pred { font-size: 1.15rem; font-weight: 700; }
-.tags { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 12px 10px 52px; }
+.tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
 .tagchip { font-size: 0.72rem; color: var(--muted); background: var(--surface-2); border-radius: 6px; padding: 2px 7px; }
 .order { border-top: 1px solid var(--border); padding: 12px; }
 .order-grid { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; }
@@ -82,7 +85,7 @@ a.card.bot-card { display: flex; align-items: center; justify-content: space-bet
 .btn.ghost { background: transparent; border: 1px solid var(--border); }
 .btn.wide { width: 100%; margin-top: 8px; }
 .btn.tiny { min-height: 30px; padding: 4px 12px; font-size: 0.8rem; border-radius: 8px; }
-.model-note { margin-top: 12px; background: var(--surface-2); border-radius: 10px; padding: 10px 12px; }
+.model-note { margin: 12px 0 16px; background: var(--surface-2); border-radius: 10px; padding: 10px 12px; }
 .model-note summary { cursor: pointer; font-size: 0.85rem; }
 .model-note ul { margin: 6px 0; padding-left: 18px; }
 
@@ -145,3 +148,34 @@ a.card.bot-card { display: flex; align-items: center; justify-content: space-bet
 .section-title { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 20px 4px 8px; }
 .strat-fit { margin: 6px 0 10px; padding-left: 18px; }
 a.btn { display: block; }
+
+/* ---------- index and payoff charts ---------- */
+:root { --series-1: #2a78d6; --series-2: #eb6834; }
+.price-chart, .payoff { margin: 10px 0; }
+.price-chart svg, .payoff svg { height: auto; display: block; }
+.price-chart svg:focus-visible, .payoff svg:focus-visible { outline: 2px solid var(--accent); border-radius: 6px; }
+.price-chart .row-between { align-items: center; margin-bottom: 6px; }
+.price-chart .chart-readout { margin: 0; }
+.chart .axis { font-size: 10px; fill: var(--muted); }
+.chart .grid { stroke: var(--border); stroke-width: 1; }
+.candle line, .candle rect { stroke-width: 1.2; }
+.candle.up line, .candle.up rect { stroke: var(--up); }
+.candle.up rect { fill: var(--surface); }
+.candle.down line, .candle.down rect { stroke: var(--down); }
+.candle.down rect { fill: var(--down); }
+.payoff .line { fill: none; stroke-width: 2; stroke-linejoin: round; }
+.payoff .line.expiry { stroke: var(--series-1); }
+.payoff .line.now { stroke: var(--series-2); stroke-dasharray: 5 4; }
+.payoff .zero { stroke: var(--muted); stroke-width: 1; }
+.payoff .gain { fill: var(--up-bg); }
+.payoff .loss { fill: var(--down-bg); }
+.payoff .dot { fill: var(--text); stroke: var(--surface); stroke-width: 2; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 2px; }
+.legend .key { display: inline-block; width: 16px; margin-right: 5px; vertical-align: middle; border-top: 2px solid var(--series-1); }
+.legend .key.now { border-top: 2px dashed var(--series-2); }
+.list-row.wrap { flex-wrap: wrap; }
+.list-row.wrap .list-main { flex: 1; }
+.list-row.wrap .payoff { flex: 1 0 100%; }
+.link { background: none; border: 0; padding: 6px 0; font: inherit; font-size: 0.82rem; font-weight: 600; color: var(--accent); cursor: pointer; }
+.safety { margin: 0 0 12px; }
+.alert.row-between { align-items: center; }

@@ -1,9 +1,11 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import type { Status } from "@/lib/api";
 import { usePoll } from "@/lib/hooks";
 
 export default function TopBar() {
+  const onUS = usePathname().startsWith("/us");   // the US page shows its own market status
   const { data } = usePoll<Status>("/api/status", 30_000);
   return (
     <header className="topbar">
@@ -14,10 +16,9 @@ export default function TopBar() {
         TradeBot <span className="tag">PAPER</span>
       </div>
       <div className="status-chips">
-        {data && (
+        {data && !onUS && (
           <>
             {data.auto_enabled && <span className="chip on">Auto ON</span>}
-            {data.futures_auto_enabled && <span className="chip on">Auto FUT</span>}
             <span className={`chip ${data.market_open ? "on" : ""}`}>
               {data.market_open ? "● NSE open" : "NSE closed"}
             </span>

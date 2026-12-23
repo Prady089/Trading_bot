@@ -60,11 +60,21 @@ export type Trade = {
   exit_reason: string;
 };
 
+export type Group = "futures" | "options_buy" | "spreads" | "options_sell";
+export type Leg = { kind: "FUT" | "CE" | "PE"; side: 1 | -1; strike: number | null; expiry: string | null; entry_price: number; label: string };
+
 export type AccountTrade = Trade & {
   source: "auto" | "manual" | "";
-  return_pct: number;
+  underlying: string;
+  strategy: string;
+  lots: number;
+  margin: number;
+  entry_spot: number;
+  exit_spot: number;
+  legs: (Leg & { exit_price: number })[];
+  return_pct: number;                  // net P&L as % of margin
   predicted_return_pct: number | null; // model's 1h forecast at entry
-  price_move_pct: number;              // what the price actually did while the trade was open
+  price_move_pct: number;              // what the index actually did while the trade was open
   model_correct: boolean | null;       // did it move the way the model said?
 };
 
@@ -74,9 +84,7 @@ export type AccuracyScore = {
   direction_accuracy_pct: number | null;
   always_up_pct: number | null;          // the "dumb" baseline: % of moves that were up
   information_coefficient: number | null;
-  top5_avg_return_pct: number | null;
-  top5_hit_rate_pct: number | null;
-  market_avg_return_pct: number | null;
+  follow_return_pct: number | null;      // avg move captured by trading the forecast direction, before costs
 };
 
 export type LeaderRow = {
@@ -86,8 +94,7 @@ export type LeaderRow = {
   live: AccuracyScore;
   walk_forward: {
     direction_accuracy_pct: number | null; always_up_pct: number | null;
-    information_coefficient: number | null; top5_avg_return_pct: number | null;
-    market_avg_return_pct: number | null; fold_ic: (number | null)[]; trained_at: string | null;
+    information_coefficient: number | null; follow_return_pct: number | null; fold_ic: (number | null)[]; trained_at: string | null;
   };
 };
 
@@ -108,24 +115,13 @@ export type ModelAccuracy = {
     index: Record<string, { forecasts: number; direction_accuracy_pct: number | null }>;
     counts: { total: number; resolved: number; scans: number };
     by_day: (AccuracyScore & { day: string })[];
-    recent_top_picks: { bar_ts: string; symbol: string; rank: number; price: number;
+    recent: { bar_ts: string; symbol: string; price: number;
       predicted_return_pct: number; actual_return_pct: number }[];
   };
   trades: Record<"all" | "auto" | "manual", TradeAccuracy>;
   backtest_history: { trained_at: string; data_as_of: string | null; direction_accuracy_pct: number | null;
-    information_coefficient: number | null; top5_avg_return_pct: number; market_avg_return_pct: number }[];
+    information_coefficient: number | null; follow_return_pct: number }[];
   current_model: ModelStats | null;
-};
-
-export type Pick = {
-  symbol: string;
-  last_price: number;
-  as_of: string;
-  change_today_pct: number | null;
-  predicted_return_pct: number;
-  predicted_profit: number;
-  signals: string[];
-  held: boolean;
 };
 
 export type ModelStats = {
@@ -139,9 +135,9 @@ export type ModelStats = {
   test_rows: number;
   direction_accuracy_pct: number | null;
   information_coefficient: number | null;
-  top5_avg_return_pct: number;
-  top5_hit_rate_pct: number;
-  market_avg_return_pct: number;
+  follow_return_pct: number;
+  avg_forecast_pct: number;
+  avg_move_pct: number;
 };
 
 export type ScannerResult = {
@@ -150,78 +146,91 @@ export type ScannerResult = {
   error: string | null;
   generated_at?: string;
   data_as_of?: string;
-  stocks_scored?: number;
   model?: ModelStats;
-  stocks: Pick[];
+  index: Record<string, { symbol: string; last_price: number; as_of: string; change_today_pct: number | null;
+    predicted_return_pct: number; signals: string[] }>;
 };
 
-export type Bot = {
-  auto_enabled: boolean;
-  amount_per_trade: number;
-  stop_loss_pct: number;
-  target_pct: number;
-  max_positions: number;
-  max_hold_minutes: number;
+export type AutoSwitch = "auto_futures" | "auto_options_buy" | "auto_spreads";
+export type Bot = Record<AutoSwitch, boolean> & {
+  lots: number;
   min_predicted_return_pct: number;
+  min_expected_profit: number;
+  max_hold_minutes: number;
   daily_loss_limit_pct: number;
-  picks_to_consider: number;
-  practice_when_closed: boolean;
-  futures_auto_enabled: boolean;
-  futures_lots: number;
-  futures_min_predicted_return_pct: number;
-  futures_stop_loss_pct: number;
+  futures_stop_pct: number;
   futures_target_pct: number;
+  option_stop_pct: number;
+  option_target_pct: number;
+  spread_stop_pct: number;
+  spread_target_pct: number;
+  practice_when_closed: boolean;
+  allow_naked_selling: boolean;
 };
 
 export type AccountPosition = {
-  symbol: string;
+  id: string;
+  label: string;
+  underlying: string;
+  strategy: string;
+  title: string;
+  group: Group;
+  view: number;
+  lots: number;
   qty: number;
-  side: "LONG" | "SHORT";
-  avg_price: number;
-  last_price: number;
-  invested: number;
+  source: "auto" | "manual";
+  legs: (Leg & { last_price: number })[];
+  priced_by: PricedBy;
+  entry_ts: string;
+  entry_spot: number;
+  spot: number;
+  margin: number;
+  stop_pnl: number | null;
+  target_pnl: number | null;
   unrealized_pnl: number;
   unrealized_pct: number;
-  stop_price: number | null;
-  target_price: number | null;
-  entry_ts: string;
-  entry_reason: string;
-  source: "auto" | "manual";
-  instrument?: "EQ" | "FUT";
-  lots?: number | null;
-  notional?: number;
 };
 
-export type FuturesQuote = {
-  symbol: string;
-  name: string;
-  underlying: string;
-  lot_size: number;
-  last_price: number | null;
-  as_of: string | null;
-  change_today_pct: number | null;
-  predicted_return_pct: number | null;
-  by_model: Record<string, number | null>;
-  predicted_profit_per_lot: number | null;
-  lot_value: number;
-  margin_per_lot: number;
-  margin_pct: number;
-  affordable_lots: number;
-  held: boolean;
+export type PricedBy = "index" | "nse" | "estimate";
+
+export type Structure = {
+  strategy: string; title: string; group: Group; view: number; how: string; lots: number; qty: number; legs: Leg[];
+  priced_by: PricedBy;
+  net_premium: number | null;  // > 0 you pay, < 0 you receive
+  margin: number;
+  max_profit: number | null;   // null = no fixed limit
+  max_loss: number | null;
+  breakevens: number[];
+  round_trip_cost: number;
+  expected_profit: number | null;
 };
+
+export type BoardRow = {
+  underlying: string; name: string; lot_size: number; expiry: string;
+  spot: number | null; vix: number | null; as_of: string | null; forecast_as_of: string | null;
+  change_today_pct: number | null; predicted_return_pct: number | null;
+  option_prices_at: string | null;   // time of the real NSE option prices; null = estimated
+  signals: string[]; structures: Structure[];
+};
+
+export type Candle = { ts: string; open: number; high: number; low: number; close: number };
+export type Payoff = { spot: number; priced_by: PricedBy; breakevens: number[]; points: { level: number; expiry: number; now: number | null }[] };
+
+export type GroupStats = { trades: number; net_pnl: number; charges: number; win_rate_pct: number | null };
 
 export type Portfolio = {
   initial_capital: number;
-  cash: number;
+  free_margin: number;
   equity: number;
-  invested: number;
+  used_margin: number;
   unrealized_pnl: number;
   realized_pnl: number;
   today_realized_pnl: number;
   today_trades: number;
   total_return_pct: number;
   positions: AccountPosition[];
-  by_source: Record<"auto" | "manual", { trades: number; net_pnl: number; win_rate_pct: number | null }>;
+  by_source: Record<"auto" | "manual", GroupStats>;
+  by_group: Record<Group, GroupStats>;
   metrics: Metrics;
 };
 
@@ -229,8 +238,10 @@ export type Status = {
   server_time_ist: string;
   market_open: boolean;
   auto_enabled: boolean;
-  futures_auto_enabled?: boolean;
+  auto_decisions: { ts: string; underlying: string; group: Group; predicted_return_pct: number | null;
+    strategy: string | null; expected_profit: number | null; entered: boolean; reason: string }[];
   halted: boolean;
+  killed: boolean;
   last_loop: string | null;
   last_error: string | null;
 };
@@ -262,40 +273,6 @@ export type Meta = {
   auth_required: boolean;
 };
 
-export type Position = {
-  symbol: string;
-  qty: number;
-  avg_price: number;
-  entry_ts: string;
-  stop_price: number | null;
-  target_price: number | null;
-  last_price: number;
-  unrealized_pnl: number;
-  entry_reason: string;
-};
-
-export type PaperStatus = {
-  running: boolean;
-  run_id: number | null;
-  strategy?: string;
-  interval?: string;
-  symbols?: string[];
-  market_open?: boolean;
-  server_time_ist?: string;
-  last_cycle?: string | null;
-  last_error?: string | null;
-  halted?: boolean;
-  halt_reason?: string;
-  initial_capital?: number;
-  cash?: number;
-  equity?: number;
-  today_realized_pnl?: number;
-  today_trades?: number;
-  positions?: Position[];
-  metrics?: Metrics;
-  last_run?: { strategy: string; interval: string; symbols: string[]; status: string; metrics: Metrics | null } | null;
-};
-
 export type ShadowPosition = {
   symbol: string; side: "LONG" | "SHORT"; qty: number; entry_price: number; entry_ts: string;
   last_price: number; unrealized_pnl: number; stop_price: number | null; target_price: number | null;
@@ -307,3 +284,31 @@ export type ShadowAccount = {
   positions: ShadowPosition[]; trades: Trade[]; data_as_of: string | null;
 };
 export type ShadowSummary = { updated_at: string | null; error: string | null; accounts: ShadowAccount[] };
+
+// ---------- US practice account ----------
+export type USSettings = { auto: boolean; max_loss: number; max_daily_loss: number; max_trades: number };
+export type USRecord = {
+  trades: number; win_rate_pct?: number; avg_return_pct?: number; avg_r?: number;
+  avg_return_range_pct?: [number, number] | null; first_day?: string; last_day?: string; slippage_pct?: number;
+};
+export type USStock = {
+  symbol: string; name: string; price: number; as_of: string; change_pct: number | null;
+  state: "forming" | "waiting" | "triggered" | "expired" | "closed" | "no data";
+  range_high: number | null; range_low: number | null; triggered_at: string | null; record: USRecord;
+};
+export type USPosition = {
+  symbol: string; qty: number; source: string; entry_ts: string; entry_price: number; last_price: number;
+  stop: number; target: number; unrealized_pnl: number; unrealized_pct: number;
+};
+export type USBoard = {
+  market: { open: boolean; now: string; next_open: string; closes: string };
+  error: string | null; killed: boolean; settings: USSettings;
+  account: { initial_capital: number; equity: number; cash: number; realized: number; unrealized: number;
+    total_return_pct: number; trades_today: number; risk_left: number };
+  positions: USPosition[]; trades: (Trade & { source: string })[]; stocks: USStock[]; record: USRecord;
+};
+export type USPlan = {
+  symbol: string; price: number; stop: number; target: number; qty: number; blocked: string | null;
+  decided_by?: string; cost?: number; max_loss?: number; target_profit?: number;
+  odds: { replays: number; target_pct: number; stop_pct: number; neither_pct: number; avg_net_per_share: number } | null;
+};

@@ -8,11 +8,14 @@ import { istTime, money, pct, signedMoney, tone } from "@/lib/format";
 export default function HomePage() {
   const status = usePoll<Status>("/api/status", 30_000);
   const pf = usePoll<Portfolio>("/api/portfolio", 15_000);
-  const scan = usePoll<ScannerResult>("/api/scanner?limit=3", 60_000);
+  const scan = usePoll<ScannerResult>("/api/scanner", 60_000);
   const bot = usePoll<Bot>("/api/bot", 30_000);
   const activity = usePoll<EventRow[]>("/api/activity?limit=6", 20_000);
   const p = pf.data;
   const st = status.data;
+  const autoOn = bot.data
+    ? [bot.data.auto_futures && "futures", bot.data.auto_options_buy && "bought options", bot.data.auto_spreads && "spreads"].filter(Boolean)
+    : [];
 
   return (
     <>
@@ -47,13 +50,13 @@ export default function HomePage() {
       )}
 
       {bot.data && (
-        <Link href="/trading" className={`card bot-card ${bot.data.auto_enabled ? "on" : ""}`}>
+        <Link href="/trading" className={`card bot-card ${autoOn.length ? "on" : ""}`}>
           <div>
-            <div className="strong">{bot.data.auto_enabled ? "🤖 Auto bot is ON" : "Auto bot is OFF"}</div>
+            <div className="strong">{autoOn.length ? "🤖 Auto bot is ON" : "Auto bot is OFF"}</div>
             <div className="muted small">
-              {bot.data.auto_enabled
-                ? `Trading ₹${bot.data.amount_per_trade.toLocaleString("en-IN")} per pick · target ${bot.data.target_pct}% · stop ${bot.data.stop_loss_pct}%`
-                : "Turn it on in Trading to let the bot pick and trade stocks for you"}
+              {autoOn.length
+                ? `Trading ${autoOn.join(", ")} · ${bot.data.lots} lot(s) per trade`
+                : "Turn it on in Trading to let the bot trade NIFTY and BANKNIFTY for you"}
             </div>
           </div>
           <span className="chev">›</span>
@@ -62,26 +65,26 @@ export default function HomePage() {
 
       <section className="card">
         <div className="row-between">
-          <h2>Top picks right now</h2>
-          <Link href="/trading" className="small">See top 5 →</Link>
+          <h2>Index forecast</h2>
+          <Link href="/trading" className="small">Trade →</Link>
         </div>
         {scan.data?.ready ? (
           <ul className="list">
-            {scan.data.stocks.map((s, i) => (
+            {Object.values(scan.data.index).map((s) => (
               <li key={s.symbol} className="list-row">
                 <div className="list-main">
-                  <strong>{i + 1}. {s.symbol}</strong>
+                  <strong>{s.symbol}</strong>
                   <div className="muted small">{money(s.last_price, true)} · {s.signals.slice(0, 2).join(" · ")}</div>
                 </div>
                 <div className="list-side">
-                  <div className={`strong ${tone(s.predicted_return_pct)}`}>{pct(s.predicted_return_pct)}</div>
+                  <div className={`strong ${tone(s.predicted_return_pct)}`}>{s.predicted_return_pct > 0 ? "+" : ""}{s.predicted_return_pct.toFixed(3)}%</div>
                   <div className="muted small">predicted 1h</div>
                 </div>
               </li>
             ))}
           </ul>
         ) : (
-          <div className="empty">{scan.data?.error ?? "Scanning NIFTY 50…"}</div>
+          <div className="empty">{scan.data?.error ?? "Preparing the first forecast…"}</div>
         )}
       </section>
 
@@ -99,12 +102,12 @@ export default function HomePage() {
       <section className="card">
         <h2>How it works</h2>
         <ol className="steps small">
-          <li><strong>Scan.</strong> Every 15 minutes the model scores all NIFTY 50 stocks and predicts their return over the next hour.</li>
-          <li><strong>Trade.</strong> In <em>Manual</em> you pick a stock and buy or sell. In <em>Auto</em> the bot buys the top picks using the rules you set in Settings.</li>
-          <li><strong>Exit.</strong> Every trade closes at its target, stop-loss or time limit, or at the 15:15 intraday square-off.</li>
+          <li><strong>Forecast.</strong> Every 15 minutes the model predicts where NIFTY and BANKNIFTY go over the next hour.</li>
+          <li><strong>Trade.</strong> Open futures, options or spreads yourself, or let <em>Auto</em> do it when the forecast is big enough to beat the costs.</li>
+          <li><strong>Exit.</strong> Every trade closes at its target or stop, or at the 15:15 intraday square-off. Auto trades also have a time limit.</li>
           <li><strong>Measure.</strong> Portfolio tracks every rupee, including real NSE charges, so you can see whether the strategy actually works.</li>
         </ol>
-        <p className="muted small">All money here is simulated. Prices come from Yahoo Finance and can lag by a few minutes.</p>
+        <p className="muted small">All money here is simulated. Index prices come from Yahoo Finance and can lag by a few minutes. Option prices come from NSE when available, otherwise they are estimates.</p>
       </section>
     </>
   );

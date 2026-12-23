@@ -157,12 +157,15 @@ class Predictor:
         assert self.w is not None
         return np.clip((X - self.mu) / self.sd, -5, 5) @ self.w + self.b
 
-    def fit(self, frames: dict[str, pd.DataFrame]) -> dict:
-        df = pd.concat([f.assign(symbol=s) for s, f in frames.items() if len(f) > 40], ignore_index=True)
-        rows = df.dropna(subset=self.features + ["target"]).sort_values("ts")
+    def fit(self, frames: dict[str, pd.DataFrame], eval_frames: dict[str, pd.DataFrame] | None = None) -> dict:
+        """Train on `frames` (NIFTY 50 stocks); score walk-forward on `eval_frames` (the indices we trade)."""
+        def rows_of(fr: dict[str, pd.DataFrame]) -> pd.DataFrame:
+            df = pd.concat([f.assign(symbol=s) for s, f in fr.items() if len(f) > 40], ignore_index=True)
+            return df.dropna(subset=self.features + ["target"]).sort_values("ts")
+        rows = rows_of(frames)
         if len(rows) < 200:
             raise ValueError("Not enough data to train the model")
-        wf = walk_forward(rows, self)
+        wf = walk_forward(rows, self, eval_rows=rows_of(eval_frames) if eval_frames else None)
         wf.pop("_fold_bounds", None)
         # Refit on everything for live use.
         self._fit_xy(rows[self.features].to_numpy(dtype=float), rows["target"].to_numpy())
@@ -208,18 +211,20 @@ def make_model(name: str) -> Predictor:
     return Predictor(kind, feats, name)
 
 
-def walk_forward(rows: pd.DataFrame, model: Predictor, folds: int = WF_FOLDS, test_frac: float = WF_TEST_FRAC) -> dict:
+def walk_forward(rows: pd.DataFrame, model: Predictor, folds: int = WF_FOLDS, test_frac: float = WF_TEST_FRAC,
+                 eval_rows: pd.DataFrame | None = None) -> dict:
     """Train-then-test over consecutive recent windows, with a 1-hour purge gap before each window."""
     times = pd.Series(rows["ts"].unique()).sort_values().reset_index(drop=True)
     start = int(len(times) * (1 - test_frac))
     edges = np.linspace(start, len(times), folds + 1).astype(int)
     purge = pd.Timedelta(minutes=HORIZON_BARS * BAR_MINUTES)
     tested, fold_ic, bounds = [], [], []
+    ev = rows if eval_rows is None else eval_rows
     for a, b in zip(edges[:-1], edges[1:]):
         if b <= a:
             continue
         t0 = times[a]
-        test = rows[(rows["ts"] >= t0) & ((rows["ts"] < times[b]) if b < len(times) else True)]
+        test = ev[(ev["ts"] >= t0) & ((ev["ts"] < times[b]) if b < len(times) else True)]
         train = rows[rows["ts"] < t0 - purge]
         if len(train) < 200 or test.empty:
             continue
@@ -245,15 +250,15 @@ def score_frame(t: pd.DataFrame) -> dict:
     """t has columns ts, pred, target (fractions). Returns the accuracy metrics shown in the app."""
     p, y = t["pred"].to_numpy(), t["target"].to_numpy()
     nz = y != 0
-    top5 = t.sort_values("pred", ascending=False).groupby("ts").head(5)
     ic = _ic(p, y)
     return {
         "direction_accuracy_pct": round(float((np.sign(p[nz]) == np.sign(y[nz])).mean() * 100), 1) if nz.any() else None,
         "always_up_pct": round(float((y[nz] > 0).mean() * 100), 1) if nz.any() else None,  # the "dumb" baseline
         "information_coefficient": None if ic is None else round(ic, 3),
-        "top5_avg_return_pct": round(float(top5["target"].mean() * 100), 3),
-        "top5_hit_rate_pct": round(float((top5["target"] > 0).mean() * 100), 1),
-        "market_avg_return_pct": round(float(y.mean() * 100), 3),
+        # average move captured by always trading in the forecast direction, before any costs
+        "follow_return_pct": round(float((np.sign(p) * y).mean() * 100), 4),
+        "avg_forecast_pct": round(float(np.abs(p).mean() * 100), 4),
+        "avg_move_pct": round(float(np.abs(y).mean() * 100), 4),
     }
 
 

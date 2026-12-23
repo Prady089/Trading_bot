@@ -32,8 +32,8 @@ export default function ShadowAccounts({ aiTrades }: { aiTrades: AccountTrade[] 
   return (
     <>
       <p className="muted small">
-        Since {start}, each strategy trades live NIFTY 50 prices in its own separate ₹5 lakh paper account, with full charges.
-        Same days, same stocks, so the comparison is fair. Updated {data.updated_at ? istTime(data.updated_at) : "–"}.
+        Since {start}, each strategy trades 1 lot of NIFTY and BANKNIFTY futures in its own separate ₹5 lakh paper account, with
+        full charges. Same days, same indices, so the rule-based ones compare fairly; the AI bot may also trade options. Updated {data.updated_at ? istTime(data.updated_at) : "–"}.
         Give it a few weeks before reading much into it.
       </p>
       <ul className="list">

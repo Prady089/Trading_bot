@@ -3,11 +3,13 @@ from app.strategies.ema_crossover import EmaCrossover
 from app.strategies.rsi_reversion import RsiReversion
 from app.strategies.opening_range import OpeningRangeBreakout
 from app.strategies.supertrend import SupertrendFollow
-from app.strategies.vwap_pullback import VwapPullback
 
 REGISTRY: dict[str, type[Strategy]] = {
-    cls.name: cls for cls in (EmaCrossover, RsiReversion, OpeningRangeBreakout, SupertrendFollow, VwapPullback)
+    cls.name: cls for cls in (EmaCrossover, RsiReversion, OpeningRangeBreakout, SupertrendFollow)
 }
+
+# What the app offers. EMA and RSI stay in REGISTRY so old backtests and scripts still work.
+INDEX_STRATEGIES = {k: REGISTRY[k] for k in ("supertrend", "opening_range")}
 
 
 def build_strategy(name: str, params: dict | None = None, allow_short: bool = True) -> Strategy:

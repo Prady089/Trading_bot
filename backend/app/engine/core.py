@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from app.broker.simulated import SimulatedBroker
-from app.config import Settings
+from app.config import FUTURES, Settings
 from app.models import Bar, Order, Side
 from app.risk.manager import RiskManager
 from app.strategies.base import History, Strategy
@@ -85,7 +85,16 @@ class TradingEngine:
             return
         sl = sig.stop_loss_pct or self.s.default_stop_loss_pct
         tp = sig.take_profit_pct or self.s.default_take_profit_pct
-        qty = self.risk.size(bar.close, sl, b.equity(), b.available_margin())
+        if sym in FUTURES:
+            # Index futures trade a fixed number of whole lots, if the margin is there. A reversal frees
+            # the current position's margin first (exits fill before entries).
+            qty = FUTURES[sym]["lot_size"] * self.s.futures_lots
+            rate = b.margin_rate_for(sym)
+            free = b.available_margin() + (abs(pos.qty) * bar.close * rate if pos else 0)
+            if qty * bar.close * rate > free:
+                qty = 0
+        else:
+            qty = self.risk.size(bar.close, sl, b.equity(), b.available_margin())
         if qty <= 0:
             return
         side = Side.BUY if sig.direction > 0 else Side.SELL

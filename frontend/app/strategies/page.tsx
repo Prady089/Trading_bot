@@ -8,19 +8,9 @@ import { pct, signedMoney, tone } from "@/lib/format";
 
 /** Plain-language notes for the rule-based strategies (keyed by backend strategy name). */
 const GUIDE: Record<string, { title: string; icon: string; how: string; good: string; bad: string }> = {
-  ema_crossover: {
-    title: "EMA crossover", icon: "📈",
-    how: "Compares a fast average price (last 9 candles) with a slow one (last 21). Fast crossing above slow means an uptrend, so buy. Crossing below means a downtrend, so sell.",
-    good: "Strong trending days.", bad: "Choppy, sideways markets: it keeps buying high and selling low.",
-  },
-  rsi_reversion: {
-    title: "RSI reversion", icon: "🔄",
-    how: "RSI measures how stretched a move is (0–100). Below 30 is “oversold”, so buy and expect a bounce. Above 70 is “overbought”, so sell. Exit when RSI returns to 50.",
-    good: "Range-bound markets that snap back.", bad: "Strong trends: “oversold” can keep getting more oversold.",
-  },
   opening_range: {
     title: "Opening range breakout", icon: "🚀",
-    how: "Marks the high and low of the first 30 minutes after 09:15. A break above that range is a buy, a break below is a sell. At most one trade per stock per day.",
+    how: "Marks the high and low of the first 30 minutes after 09:15. A break above that range is a buy, a break below is a sell. At most one trade per index per day.",
     good: "News days with a clear direction after the open.", bad: "Quiet days where breakouts fade back into the range.",
   },
   supertrend: {
@@ -28,12 +18,20 @@ const GUIDE: Record<string, { title: string; icon: string; how: string; good: st
     how: "Draws a trailing line one volatility-band (3 × ATR) away from price. When price closes through it the trend has flipped: buy on a flip up, sell short on a flip down. Stop just beyond the line, target 2× the risk.",
     good: "Days with one sustained move.", bad: "Sideways chop, which causes repeated small losses on false flips.",
   },
-  vwap_pullback: {
-    title: "VWAP pullback", icon: "🎯",
-    how: "VWAP is the day's average price weighted by volume, the level big traders benchmark against. In an uptrend (price above VWAP, short average above long), buy when price dips to VWAP and closes back above it. Mirror for shorts. Stop 1 ATR beyond VWAP, target 2× risk, one trade per stock per day.",
-    good: "Trending days with orderly dips.", bad: "Days when price keeps crossing VWAP with no direction.",
-  },
 };
+
+/** The three things Auto mode can trade, all driven by the same 1-hour index forecast. */
+const AUTO = [
+  { key: "auto_futures", title: "📊 AI futures", stop: "futures_stop_pct", target: "futures_target_pct",
+    strategies: ["long_future", "short_future"],
+    how: "Buys the index future when the forecast is up, sells it short when down. Moves one-for-one with the index, so gains and losses are largest here." },
+  { key: "auto_options_buy", title: "🎟️ AI option buying", stop: "option_stop_pct", target: "option_target_pct",
+    strategies: ["long_call", "long_put"],
+    how: "Buys an at-the-money call (forecast up) or put (forecast down). You can only lose the premium, but it loses value every hour the index stands still." },
+  { key: "auto_spreads", title: "🧩 AI spreads", stop: "spread_stop_pct", target: "spread_target_pct",
+    strategies: ["bull_call_spread", "bull_put_spread", "bear_call_spread", "bear_put_spread"],
+    how: "Buys one option and sells another, so both the best and worst case are fixed. The bot picks the spread with the best expected profit." },
+] as const;
 
 type Stats = { trades: number; net: number; winRate: number | null };
 const stats = (ts: AccountTrade[]): Stats => {
@@ -63,8 +61,7 @@ export default function StrategiesPage() {
   const b = bot.data;
 
   const autoTrades = auto.data ?? [];
-  const stockStats = stats(autoTrades.filter((t) => !t.symbol.endsWith("-FUT")));
-  const futStats = stats(autoTrades.filter((t) => t.symbol.endsWith("-FUT")));
+  const statsFor = (names: readonly string[]) => stats(autoTrades.filter((t) => names.includes(t.strategy)));
   // runs come newest first, so the first match is the latest backtest
   const latest = (name: string) => runs.data?.find((r) => r.strategy === name && r.metrics);
 
@@ -80,62 +77,30 @@ export default function StrategiesPage() {
       </section>
 
       <h2 className="section-title">Live in Auto mode</h2>
-      <section className="card">
-        <div className="row-between">
-          <h2>🤖 AI stock picks</h2>
-          {b && <span className={`pill ${b.auto_enabled ? "long" : ""}`}>{b.auto_enabled ? "ON" : "OFF"}</span>}
-        </div>
-        <p className="small">
-          Every 15 minutes the AI model looks at each NIFTY 50 stock&apos;s recent candles (momentum, RSI, trend, volume,
-          time of day, plus the NIFTY / BANKNIFTY trend and India VIX) and predicts its return over the next hour. The bot
-          buys the strongest predictions.
-        </p>
-        {b && (
+      {b && AUTO.map((a) => (
+        <section key={a.key} className="card">
+          <div className="row-between">
+            <h2>{a.title}</h2>
+            <span className={`pill ${b[a.key] ? "long" : ""}`}>{b[a.key] ? "ON" : "OFF"}</span>
+          </div>
+          <p className="small">{a.how}</p>
           <div className="kv-chips">
-            <span>₹{b.amount_per_trade.toLocaleString("en-IN")} / trade</span>
-            <span>Min forecast +{b.min_predicted_return_pct}%</span>
-            <span className="up">Target {b.target_pct}%</span>
-            <span className="down">Stop {b.stop_loss_pct}%</span>
-            <span>Max {b.max_positions} open</span>
+            <span>{b.lots} lot / trade</span>
+            <span className="up">Target {b[a.target]}%</span>
+            <span className="down">Stop {b[a.stop]}%</span>
             <span>Hold ≤ {b.max_hold_minutes}m</span>
           </div>
-        )}
-        <LiveStats s={stockStats} />
-        <div className="link-row">
-          <Link href="/trading" className="btn ghost">{b?.auto_enabled ? "See trades" : "Turn on"}</Link>
-          <Link href="/settings" className="btn ghost">Edit rules</Link>
-        </div>
-      </section>
-
-      <section className="card">
-        <div className="row-between">
-          <h2>📊 AI index futures</h2>
-          {b && <span className={`pill ${b.futures_auto_enabled ? "long" : ""}`}>{b.futures_auto_enabled ? "ON" : "OFF"}</span>}
-        </div>
-        <p className="small">
-          Uses the same model&apos;s 1-hour forecast for NIFTY and BANKNIFTY. If the forecast is big enough it buys a
-          futures lot (forecast up) or sells one short (forecast down). One position per index, squared off by 15:15.
-        </p>
-        {b && (
-          <div className="kv-chips">
-            <span>{b.futures_lots} lot / trade</span>
-            <span>Min forecast ±{b.futures_min_predicted_return_pct}%</span>
-            <span className="up">Target {b.futures_target_pct}%</span>
-            <span className="down">Stop {b.futures_stop_loss_pct}%</span>
-            <span>Hold ≤ {b.max_hold_minutes}m</span>
+          <LiveStats s={statsFor(a.strategies)} />
+          <div className="link-row">
+            <Link href="/trading" className="btn ghost">{b[a.key] ? "See trades" : "Turn on"}</Link>
+            <Link href="/settings" className="btn ghost">Edit rules</Link>
           </div>
-        )}
-        <LiveStats s={futStats} />
-        <div className="link-row">
-          <Link href="/trading" className="btn ghost">{b?.futures_auto_enabled ? "See trades" : "Turn on"}</Link>
-          <Link href="/settings" className="btn ghost">Edit rules</Link>
-        </div>
-      </section>
+        </section>
+      ))}
 
       <h2 className="section-title">Rule-based strategies</h2>
       <p className="muted small">
-        Classic strategies you can replay on past NSE data with full charges. Supertrend, opening range and EMA (as a
-        daily swing) also run in the live paper test above.
+        Classic futures strategies you can replay on past index data with full charges. Both also run in the live paper test above.
       </p>
       {(meta.data?.strategies ?? []).map((s) => {
         const g = GUIDE[s.name];
@@ -160,7 +125,7 @@ export default function StrategiesPage() {
             {m ? (
               <>
                 <p className="muted small">
-                  Last backtest: {r.symbols.length} stocks · {r.interval} · {r.period} ·{" "}
+                  Last backtest: {r.symbols.join(", ")} · {r.interval} · {r.period} ·{" "}
                   <Link href={`/runs/${r.id}`}>details</Link>
                 </p>
                 <div className="mini-stats">
@@ -183,7 +148,7 @@ export default function StrategiesPage() {
         <h2>📚 What the numbers mean</h2>
         <ul className="small">
           <li><strong>Win rate</strong>: the share of trades that made money. You can win 70% and still lose money if the losses are bigger than the wins.</li>
-          <li><strong>vs buy &amp; hold</strong>: the strategy&apos;s return minus what you&apos;d have made just buying the same stocks and holding. Below 0 means doing nothing was better.</li>
+          <li><strong>vs buy &amp; hold</strong>: the strategy&apos;s return minus what you&apos;d have made just buying the index and holding (without leverage). Below 0 means doing nothing was better.</li>
           <li><strong>Profit factor</strong>: total profits ÷ total losses. Above 1.0 means profitable overall.</li>
           <li><strong>Max drawdown</strong>: the biggest fall from a high point, i.e. the worst stretch you&apos;d have to sit through.</li>
           <li><strong>Charges</strong>: brokerage, STT, exchange fee, SEBI fee, stamp duty and GST, all included in every result.</li>

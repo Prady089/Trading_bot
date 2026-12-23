@@ -4,39 +4,47 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from app.config import DEFAULT_SYMBOLS, NIFTY_50, settings
+from app.config import DEFAULT_SYMBOLS, FUTURES, NIFTY_50, settings
 from app.data.feed import INTERVAL_MINUTES, YFinanceFeed
+from app.data.option_chain import OptionChainFeed
 from app.engine.backtest import run_backtest
-from app.live.service import TradingService
+from app.live.service import AUTO_GROUPS, TradingService
 from app.live.shadow import ShadowRunner
 from app.predict.scanner import PROMOTE_IC_MARGIN, PROMOTE_MIN_CANDLES, Scanner
 from app.storage.db import Store
-from app.strategies import REGISTRY
+from app.strategies import INDEX_STRATEGIES
+from app.us.service import USService
 
 logging.basicConfig(level=logging.INFO)
 
 store = Store(settings.db_path)
 feed = YFinanceFeed(settings)
 scanner = Scanner(feed, NIFTY_50, store=store)
-service = TradingService(feed, store, scanner, settings)
+options = OptionChainFeed()
+service = TradingService(feed, store, scanner, settings, options)
 shadow = ShadowRunner(feed, store, settings)
+us = USService(store)      # US practice account, in dollars
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    options.start()
     service.start()
     shadow.start()
+    us.start()
     yield
+    us.stop()
+    options.stop()
     shadow.stop()
     service.stop()
 
 
-app = FastAPI(title="TradeBot API", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="TradeBot API", version="0.5.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 
@@ -63,16 +71,11 @@ def status():
 
 # ---------- scanner / predictions ----------
 @app.get("/api/scanner")
-def get_scanner(limit: int = 5):
+def get_scanner():
     r = scanner.result
     if not r:
-        return {"ready": False, "refreshing": scanner.refreshing, "error": scanner.error, "stocks": []}
-    amount = service.bot.amount_per_trade
-    stocks = [{**s, "predicted_profit": round(amount * s["predicted_return_pct"] / 100, 2),
-               "held": s["symbol"] in service.broker.positions}
-              for s in r["stocks"][:limit]]
-    return {"ready": True, "refreshing": scanner.refreshing, "error": scanner.error,
-            **{k: v for k, v in r.items() if k != "stocks"}, "stocks": stocks}
+        return {"ready": False, "refreshing": scanner.refreshing, "error": scanner.error, "index": {}}
+    return {"ready": True, "refreshing": scanner.refreshing, "error": scanner.error, **r}
 
 
 @app.get("/api/model/accuracy")
@@ -96,7 +99,7 @@ def set_champion(req: ChampionRequest):
         scanner.set_champion(req.model)
     except ValueError as e:
         raise bad_request(e) from e
-    scanner.refresh_async()  # re-rank picks with the new champion
+    scanner.refresh_async()  # re-forecast with the new champion
     return {"champion": scanner.champion}
 
 
@@ -106,9 +109,10 @@ def shadow_accounts():
     return shadow.summary()
 
 
-@app.get("/api/futures")
-def futures():
-    return service.futures()
+@app.get("/api/board")
+def board(lots: int = Query(1, ge=1, le=1000)):
+    """NIFTY and BANKNIFTY: forecast plus every tradable structure, priced now."""
+    return service.board(lots)
 
 
 @app.post("/api/scanner/refresh", dependencies=[Depends(require_key)])
@@ -139,32 +143,134 @@ def activity(limit: int = 50):
 
 
 class OrderRequest(BaseModel):
-    symbol: str
-    side: str = "BUY"                 # BUY | SELL (short)
-    amount: float | None = None       # Rs to invest; or give qty
-    qty: int | None = None
-    stop_loss_pct: float | None = None
-    target_pct: float | None = None
-    lots: int | None = None           # index futures: number of lots
+    underlying: str                   # NIFTY | BANKNIFTY
+    strategy: str                     # a name from app.derivatives.structures.SPECS
+    lots: int = 1
+    stop_pct: float | None = Field(None, ge=0)     # % of index price (futures) or of premium (options)
+    target_pct: float | None = Field(None, ge=0)
 
 
 @app.post("/api/orders", dependencies=[Depends(require_key)])
-async def place_order(req: OrderRequest):
-    if req.side.upper() not in ("BUY", "SELL"):
-        raise HTTPException(400, "side must be BUY or SELL")
+def place_order(req: OrderRequest):
     try:
-        return await run_in_threadpool(service.manual_order, req.symbol, req.side, req.amount, req.qty,
-                                       req.stop_loss_pct, req.target_pct, req.lots)
+        return service.manual_order(req.underlying, req.strategy, req.lots, req.stop_pct, req.target_pct)
     except ValueError as e:
         raise bad_request(e) from e
 
 
-@app.post("/api/positions/{symbol}/close", dependencies=[Depends(require_key)])
-async def close_position(symbol: str):
+@app.post("/api/positions/{position_id}/close", dependencies=[Depends(require_key)])
+def close_position(position_id: str):
     try:
-        return await run_in_threadpool(service.close, symbol)
+        return service.close(position_id)
     except ValueError as e:
         raise bad_request(e) from e
+
+
+@app.get("/api/positions/{position_id}/payoff")
+def position_payoff(position_id: str):
+    try:
+        return service.position_payoff(position_id)
+    except ValueError as e:
+        raise bad_request(e) from e
+
+
+@app.get("/api/payoff")
+def payoff(underlying: str, strategy: str, lots: int = Query(1, ge=1, le=1000)):
+    try:
+        return service.payoff(underlying, strategy, lots)
+    except ValueError as e:
+        raise bad_request(e) from e
+
+
+@app.get("/api/chart/{underlying}")
+def chart(underlying: str, span: str = "1d"):
+    try:
+        return service.chart(underlying, span)
+    except ValueError as e:
+        raise bad_request(e) from e
+
+
+@app.post("/api/exit-all", dependencies=[Depends(require_key)])
+def exit_all():
+    return service.exit_all()
+
+
+class KillRequest(BaseModel):
+    on: bool
+
+
+@app.post("/api/kill-switch", dependencies=[Depends(require_key)])
+def kill_switch(req: KillRequest):
+    us.block(req.on)                         # block both accounts first, then close both
+    r = service.set_kill_switch(req.on)
+    return {**r, "us": us.exit_all("kill switch") if req.on else None}
+
+
+# ---------- US practice account ----------
+@app.get("/api/us/board")
+def us_board():
+    return us.board()
+
+
+@app.get("/api/us/chart/{symbol}")
+def us_chart(symbol: str, span: str = "1d"):
+    try:
+        return us.chart(symbol, span)
+    except ValueError as e:
+        raise bad_request(e) from e
+
+
+@app.get("/api/us/plan/{symbol}")
+def us_plan(symbol: str, stop: float | None = Query(None, gt=0), target: float | None = Query(None, gt=0)):
+    try:
+        return us.plan(symbol, stop, target)
+    except ValueError as e:
+        raise bad_request(e) from e
+
+
+class USOrder(BaseModel):
+    symbol: str
+    stop: float | None = Field(None, gt=0)
+    target: float | None = Field(None, gt=0)
+
+
+@app.post("/api/us/orders", dependencies=[Depends(require_key)])
+def us_buy(req: USOrder):
+    try:
+        return us.buy(req.symbol, req.stop, req.target)
+    except ValueError as e:
+        raise bad_request(e) from e
+
+
+@app.post("/api/us/positions/{symbol}/close", dependencies=[Depends(require_key)])
+def us_sell(symbol: str):
+    try:
+        return us.sell(symbol)
+    except ValueError as e:
+        raise bad_request(e) from e
+
+
+@app.post("/api/us/exit-all", dependencies=[Depends(require_key)])
+def us_exit_all():
+    return us.exit_all()
+
+
+@app.put("/api/us/settings", dependencies=[Depends(require_key)])
+def us_settings(patch: dict):
+    try:
+        return us.update(patch)
+    except ValueError as e:
+        raise bad_request(e) from e
+
+
+class USReset(BaseModel):
+    capital: float = Field(10_000, ge=100, le=100_000_000)
+
+
+@app.post("/api/us/reset", dependencies=[Depends(require_key)])
+def us_reset(req: USReset):
+    us.reset(req.capital)
+    return us.board()
 
 
 # ---------- bot settings ----------
@@ -178,19 +284,19 @@ def get_bot():
 def update_bot(patch: dict):
     from dataclasses import asdict
     import threading
-    was_on, was_fut = service.bot.auto_enabled, service.bot.futures_auto_enabled
+    was = service.bot
     try:
         bot = service.update_settings(patch)
-    except TypeError as e:
+    except (TypeError, ValueError) as e:
         raise bad_request(e) from e
-    if (bot.auto_enabled and not was_on) or (bot.futures_auto_enabled and not was_fut):
-        # Act on the current picks right away instead of waiting for the next candle.
+    if any(getattr(bot, k) and not getattr(was, k) for k in AUTO_GROUPS.values()):
+        # Act on the current forecast right away instead of waiting for the next candle.
         threading.Thread(target=lambda: service.auto_enter(service.clock()), daemon=True).start()
     return asdict(bot)
 
 
 class ResetRequest(BaseModel):
-    capital: float = Field(100_000, gt=1000)
+    capital: float = Field(500_000, gt=1000)
 
 
 @app.post("/api/account/reset", dependencies=[Depends(require_key)])
@@ -204,10 +310,9 @@ def reset_account(req: ResetRequest):
 def meta():
     return {
         "strategies": [{"name": c.name, "description": c.description, "default_params": c.default_params}
-                       for c in REGISTRY.values()],
+                       for c in INDEX_STRATEGIES.values()],
         "intervals": list(INTERVAL_MINUTES),
         "default_symbols": DEFAULT_SYMBOLS,
-        "universe": NIFTY_50,
         "settings": {k: getattr(settings, k) for k in (
             "initial_capital", "slippage_bps", "risk_per_trade_pct", "max_position_pct",
             "max_open_positions", "max_daily_loss_pct", "default_stop_loss_pct",
@@ -218,7 +323,7 @@ def meta():
 
 class BacktestRequest(BaseModel):
     strategy: str = "ema_crossover"
-    symbols: list[str] = Field(default_factory=lambda: DEFAULT_SYMBOLS[:5])
+    symbols: list[str] = Field(default_factory=lambda: list(DEFAULT_SYMBOLS))
     interval: str = "15m"
     period: str = "60d"
     params: dict = Field(default_factory=dict)
@@ -229,7 +334,10 @@ class BacktestRequest(BaseModel):
 
 @app.post("/api/backtests", dependencies=[Depends(require_key)])
 async def create_backtest(req: BacktestRequest):
-    if req.strategy not in REGISTRY:
+    bad = [x for x in req.symbols if x.upper() not in FUTURES]
+    if bad or not req.symbols:
+        raise HTTPException(400, f"Backtests run on {', '.join(FUTURES)} only")
+    if req.strategy not in INDEX_STRATEGIES:
         raise HTTPException(400, f"Unknown strategy {req.strategy}")
     if req.interval not in INTERVAL_MINUTES:
         raise HTTPException(400, f"Interval must be one of {list(INTERVAL_MINUTES)}")

@@ -10,12 +10,13 @@ export default function TradeList({ trades, empty = "No closed trades yet." }: {
           <div className="list-main">
             <div>
               <strong>{t.symbol}</strong>{" "}
-              <span className={`pill ${t.direction > 0 ? "long" : "short"}`}>{t.direction > 0 ? "BUY" : "SHORT"}</span>{" "}
+              {t.lots != null && <><span className="pill">{t.lots} LOT{t.lots > 1 ? "S" : ""}</span>{" "}</>}
               {t.source && <span className="pill">{t.source.toUpperCase()}</span>}
             </div>
             <div className="muted small">
-              {t.qty} × {num(t.entry_price)} → {num(t.exit_price)} · {istTime(t.exit_ts)}
+              {t.legs.length > 1 ? "Net premium " : ""}{num(Math.abs(t.entry_price))} → {num(Math.abs(t.exit_price))} · index {num(t.entry_spot)} → {num(t.exit_spot)}
             </div>
+            <div className="muted small">{istTime(t.entry_ts)} → {istTime(t.exit_ts)} · charges {num(t.charges, 0)}</div>
             <div className="muted small">{t.exit_reason}</div>
             {t.predicted_return_pct != null && (
               <div className="small">

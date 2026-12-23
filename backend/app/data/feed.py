@@ -6,6 +6,7 @@ Swap in an Upstox/Dhan feed later by implementing the same two methods.
 """
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from datetime import datetime
 
@@ -47,6 +48,8 @@ class DataFeed(ABC):
 
 
 class YFinanceFeed(DataFeed):
+    RETRY_SECONDS = 1.0
+
     def __init__(self, settings: Settings):
         self.s = settings
 
@@ -71,7 +74,16 @@ class YFinanceFeed(DataFeed):
         return self._download(symbol, interval, period)
 
     def history_many(self, symbols: list[str], interval: str, period: str) -> dict[str, list[Bar]]:
-        """One batched download for many symbols (much faster than one call each)."""
+        """One batched download for many symbols (much faster than one call each).
+        Yahoo now and then answers with nothing, so anything missing is asked for once more."""
+        out = self._batch(symbols, interval, period)
+        missing = [s for s in symbols if not out.get(plain_symbol(s.upper()))]
+        if missing:
+            time.sleep(self.RETRY_SECONDS)
+            out.update(self._batch(missing, interval, period))
+        return out
+
+    def _batch(self, symbols: list[str], interval: str, period: str) -> dict[str, list[Bar]]:
         import yfinance as yf
 
         if not symbols:

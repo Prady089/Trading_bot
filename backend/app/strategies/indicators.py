@@ -56,10 +56,3 @@ def supertrend(high: np.ndarray, low: np.ndarray, close: np.ndarray, n: int = 10
                 trend[i] = 1 if close[i] > dn[i] else -1
         line[i] = up[i] if trend[i] == 1 else dn[i]
     return line, trend
-
-
-def session_vwap(bars) -> float | None:
-    """Volume-weighted average of the typical price over the given (today's) bars."""
-    pv = sum((b.high + b.low + b.close) / 3 * b.volume for b in bars)
-    v = sum(b.volume for b in bars)
-    return pv / v if v > 0 else None

@@ -112,7 +112,7 @@ class SimulatedBroker:
             entry_charges=charges, entry_reason=o.reason, source=o.source,
             predicted_return_pct=o.predicted_return_pct,
         )
-        self.last_price.setdefault(o.symbol, price)
+        self.last_price[o.symbol] = price   # not setdefault: a past trade may have left an old price
 
     def market_order(self, o: Order, ref_price: float, ts: datetime) -> Position | None:
         """Fill an entry immediately at ref_price (+ slippage). Used by the live account."""

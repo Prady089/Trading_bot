@@ -3,13 +3,12 @@
 import { useState } from "react";
 import EquityChart from "@/components/EquityChart";
 import MetricsGrid from "@/components/MetricsGrid";
-import ModelAccuracy from "@/components/ModelAccuracy";
 import PositionList from "@/components/PositionList";
 import TradeList from "@/components/TradeList";
 import { useToast } from "@/components/Toast";
-import type { AccountTrade, EquityPoint, Portfolio } from "@/lib/api";
+import type { AccountTrade, EquityPoint, Group, Portfolio } from "@/lib/api";
 import { usePoll } from "@/lib/hooks";
-import { money, pct, signedMoney, tone } from "@/lib/format";
+import { GROUP_LABEL, money, pct, signedMoney, tone } from "@/lib/format";
 
 type Filter = "" | "auto" | "manual";
 
@@ -45,8 +44,8 @@ export default function PortfolioPage() {
             <div className="mini-stats">
               <div><span className="muted small">Today</span><strong className={tone(p.today_realized_pnl)}>{signedMoney(p.today_realized_pnl)}</strong></div>
               <div><span className="muted small">Open P&L</span><strong className={tone(p.unrealized_pnl)}>{signedMoney(p.unrealized_pnl)}</strong></div>
-              <div><span className="muted small">Cash</span><strong>{money(p.cash)}</strong></div>
-              <div><span className="muted small">Invested</span><strong>{money(p.invested)}</strong></div>
+              <div><span className="muted small">Free margin</span><strong>{money(p.free_margin)}</strong></div>
+              <div><span className="muted small">Used margin</span><strong>{money(p.used_margin)}</strong></div>
             </div>
           </section>
 
@@ -66,13 +65,21 @@ export default function PortfolioPage() {
           </section>
 
           <section className="card">
-            <h2>Open positions ({p.positions.length})</h2>
-            <PositionList positions={p.positions} onChange={changed} />
+            <h2>By instrument</h2>
+            <ul className="list">
+              {(Object.keys(GROUP_LABEL) as Group[]).map((g) => (
+                <li key={g} className="list-row">
+                  <div className="list-main"><strong>{GROUP_LABEL[g]}</strong>
+                    <div className="muted small">{p.by_group[g].trades} trades · win rate {p.by_group[g].win_rate_pct == null ? "–" : `${p.by_group[g].win_rate_pct}%`} · charges {money(p.by_group[g].charges)}</div></div>
+                  <div className="list-side"><strong className={tone(p.by_group[g].net_pnl)}>{signedMoney(p.by_group[g].net_pnl)}</strong></div>
+                </li>
+              ))}
+            </ul>
           </section>
 
           <section className="card">
-            <h2>🧠 AI model accuracy</h2>
-            <ModelAccuracy onMessage={show} />
+            <h2>Open positions ({p.positions.length})</h2>
+            <PositionList positions={p.positions} onChange={changed} />
           </section>
 
           {(equity.data?.length ?? 0) > 1 && (
