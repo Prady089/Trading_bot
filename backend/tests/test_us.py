@@ -26,7 +26,8 @@ def at(h, m, day=DAY):
 @pytest.fixture
 def us(tmp_path):
     data = {s: [100.0] for s in STOCKS}
-    u = USService(Store(str(tmp_path / "t.db")), fetch=lambda syms, period: {s: bars(data[s], sym=s) for s in syms if data[s]})
+    u = USService(Store(str(tmp_path / "t.db")), fetch=lambda syms, period: {s: bars(data[s], sym=s) for s in syms if data[s]},
+                  fetch_daily=lambda syms, start: {})
     u.data = data
 
     def go(now):
@@ -219,3 +220,15 @@ def test_hosted_copy_starts_with_auto_on_but_saved_switches_win(tmp_path, monkey
     assert u.settings["auto"] and u.settings["max_trades"] == 10
     u.update({"auto": False})
     assert not USService(store, fetch=lambda s, p: {}).settings["auto"]
+
+
+def test_kill_switch_turns_the_200_day_bot_off_and_blocks_it(us):
+    us.go(at(10, 0))
+    us.block(True)
+    us.exit_all("kill switch")
+    assert not us.trend.on
+    with pytest.raises(ValueError, match="Kill switch"):
+        us.switch_trend(True)
+    us.block(False)
+    us.switch_trend(True)
+    assert us.board()["trend"]["on"]

@@ -11,6 +11,7 @@ from app.models import Bar, Position, Trade
 from app.storage.db import Store
 from app.us import rules
 from app.us.calendar import ET, close_time, is_open, is_trading_day, next_open
+from app.us.trend import TrendBot, yahoo_daily
 
 log = logging.getLogger("us")
 
@@ -48,7 +49,7 @@ class USService:
     REFRESH = timedelta(seconds=45)
     IDLE_REFRESH = timedelta(minutes=30)
 
-    def __init__(self, store: Store, fetch=yahoo_bars):
+    def __init__(self, store: Store, fetch=yahoo_bars, fetch_daily=yahoo_daily):
         self.store, self.fetch = store, fetch
         self.clock = lambda: datetime.now(ET)
         self.lock = threading.RLock()
@@ -60,6 +61,7 @@ class USService:
         self.record_: tuple[date, dict] | None = None
         self.error: str | None = None
         self._stop = threading.Event()
+        self.trend = TrendBot(store, lambda: self.clock(), fetch_daily)
         run = store.latest_run("us_paper")
         self.run_id = run["id"] if run else self._new_run(CAPITAL)
         self.capital = run["initial_capital"] if run else CAPITAL
@@ -87,6 +89,7 @@ class USService:
             except Exception as e:  # noqa: BLE001
                 log.exception("US refresh failed")
                 self.error = f"US prices unavailable: {e}"
+            self.trend.refresh_if_due()
             self._stop.wait(self.LOOP_SECONDS)
 
     def _unfinished(self, now: datetime) -> bool:
@@ -228,6 +231,7 @@ class USService:
             return self._close(sym, now, self._live(sym, now).close, reason)
 
     def exit_all(self, reason: str = "exit all") -> dict:
+        """Sells everything in both US accounts. The 200-day bot is switched off, or it would buy again tomorrow."""
         done, still_open = [], []
         with self.lock:
             for sym in list(self.positions):
@@ -236,7 +240,16 @@ class USService:
                 except ValueError as e:
                     log.warning("could not sell %s: %s", sym, e)
                     still_open.append(sym)
-        return {"closed": len(done), "net_pnl": round(sum(d["net_pnl"] for d in done), 2), "still_open": still_open}
+        t = self.trend.switch(False) if self.trend.on and (self.killed() or self.trend.holding()) else {"closed": 0, "net_pnl": 0, "still_open": []}
+        return {"closed": len(done) + t["closed"], "net_pnl": round(sum(d["net_pnl"] for d in done) + t["net_pnl"], 2),
+                "still_open": still_open + t["still_open"]}
+
+    def switch_trend(self, on: bool) -> dict:
+        if on and self.killed():
+            raise ValueError("Kill switch is on: no new trades today")
+        r = self.trend.switch(on)
+        self._event(f"200-day bot switched {'on' if on else 'off'}")
+        return r
 
     def _check_exits(self, now: datetime) -> None:
         now = now.astimezone(ET)
@@ -326,6 +339,7 @@ class USService:
                 "positions": [self._position(s, p) for s, p in self.positions.items()],
                 "trades": list(reversed(trades))[:20],
                 "stocks": [self._row(s, now) for s in STOCKS if self.bars.get(s)],
+                "trend": self.trend.summary(),
                 "record": {k: v for k, v in record.items() if k != "by_symbol"},
             }
 

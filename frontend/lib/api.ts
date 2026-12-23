@@ -298,14 +298,21 @@ export type USStock = {
 };
 export type USPosition = {
   symbol: string; qty: number; source: string; entry_ts: string; entry_price: number; last_price: number;
-  stop: number; target: number; unrealized_pnl: number; unrealized_pct: number;
+  stop: number | null; target: number | null; unrealized_pnl: number; unrealized_pct: number;
+};
+export type USTrend = {
+  on: boolean; error: string | null; start: string; started: boolean; initial_capital: number;
+  value: number; return_pct: number; hold_value: number; hold_return_pct: number;
+  funds: { symbol: string; price: number; average: number; above_pct: number; holding: boolean }[];
+  positions: USPosition[];
+  trades: Pick<Trade, "symbol" | "qty" | "entry_ts" | "entry_price" | "exit_ts" | "exit_price" | "net_pnl" | "exit_reason">[];
 };
 export type USBoard = {
   market: { open: boolean; now: string; next_open: string; closes: string };
   error: string | null; killed: boolean; settings: USSettings;
   account: { initial_capital: number; equity: number; cash: number; realized: number; unrealized: number;
     total_return_pct: number; trades_today: number; risk_left: number };
-  positions: USPosition[]; trades: (Trade & { source: string })[]; stocks: USStock[]; record: USRecord;
+  positions: USPosition[]; trades: (Trade & { source: string })[]; stocks: USStock[]; record: USRecord; trend: USTrend;
 };
 export type USPlan = {
   symbol: string; price: number; stop: number; target: number; qty: number; blocked: string | null;

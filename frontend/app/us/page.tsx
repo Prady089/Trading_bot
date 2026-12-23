@@ -14,6 +14,17 @@ const LIMITS: { key: "max_loss" | "max_daily_loss" | "max_trades"; label: string
   { key: "max_trades", label: "Trades per day", help: "Yours and Auto's together." },
 ];
 
+/** Why nothing is open right now. */
+function idleReason(b: USBoard): string {
+  if (b.killed) return "The kill switch is on, so nothing new is bought.";
+  if (!b.market.open) return `The US market is closed. It opens ${nyTime(b.market.next_open)} New York time.`;
+  if (!b.settings.auto) return "The breakout bot is off.";
+  if (b.account.trades_today >= b.settings.max_trades) return `The breakout bot has used today's ${b.settings.max_trades} trades.`;
+  if (b.stocks.some((s) => s.state === "forming")) return "Waiting for the first 15 minutes to finish.";
+  const w = b.stocks.filter((s) => s.state === "waiting").map((s) => s.symbol);
+  return w.length ? `The breakout bot is waiting for ${w.join(", ")} to break out.` : "No more breakouts to wait for today.";
+}
+
 export default function USPage() {
   const board = usePoll<USBoard>("/api/us/board", 15_000);
   const { show, node: toast } = useToast();
@@ -47,19 +58,27 @@ export default function USPage() {
   };
 
   const reset = () => {
-    const v = window.prompt("Start the US account again with how many dollars? Open US trades are dropped. The NIFTY account is not touched.",
+    const v = window.prompt("Start the breakout account again with how many dollars? Its open trades are dropped. The other accounts are not touched.",
       String(b?.account.initial_capital ?? 10000));
     if (v == null) return;
     const capital = Number(v);
     if (!Number.isFinite(capital) || capital < 100) return show("Enter an amount of at least 100", false);
-    send("/api/us/reset", "POST", { capital }, "US account restarted");
+    send("/api/us/reset", "POST", { capital }, "Breakout account restarted");
   };
 
   if (!b) {
     return <><div className="page-head"><h1>US stocks</h1></div>
       {board.error ? <div className="alert">Can&apos;t reach the backend: {board.error}</div> : <div className="empty">Loading US prices…</div>}</>;
   }
-  const a = b.account, r = b.record;
+  const a = b.account, r = b.record, t = b.trend;
+  const positions = [...b.positions, ...t.positions];
+  const closed = [...b.trades.map((x) => ({ ...x, key: `b${x.id}` })), ...t.trades.map((x) => ({ ...x, source: "200-day", key: x.symbol + x.exit_ts }))]
+    .sort((x, y) => Date.parse(y.exit_ts) - Date.parse(x.exit_ts));
+  const race = [
+    { name: "Breakout bot", value: a.equity, start: a.initial_capital, ret: a.total_return_pct },
+    { name: "200-day bot", value: t.value, start: t.initial_capital, ret: t.return_pct },
+    { name: "Just holding SPY and QQQ", value: t.hold_value, start: t.initial_capital, ret: t.hold_return_pct },
+  ];
 
   return (
     <>
@@ -71,7 +90,7 @@ export default function USPage() {
       {b.error && <div className="alert">{b.error}. Retrying.</div>}
 
       <section className="card">
-        <div className="muted small">Practice account, simulated dollars</div>
+        <div className="muted small">Breakout bot and your own trades, simulated dollars</div>
         <div className="big">{usd(a.equity)}</div>
         <div className={`small ${tone(a.total_return_pct)}`}>{pct(a.total_return_pct)} since start</div>
         <div className="mini-stats">
@@ -86,10 +105,73 @@ export default function USPage() {
         </p>
       </section>
 
-      <SafetyControls us open={b.positions.length} killed={b.killed} onDone={done} />
+      <section className="card">
+        <h2>Open US trades</h2>
+        {positions.length === 0 ? <p className="muted small">Nothing open. {idleReason(b)}</p> : (
+          <ul className="list">
+            {positions.map((p) => (
+              <li key={p.source + p.symbol} className="list-row">
+                <div className="list-main">
+                  <div><strong>{p.symbol}</strong> <span className="pill">{p.qty} SHARE{p.qty === 1 ? "" : "S"}</span> <span className="pill">{p.source.toUpperCase()}</span></div>
+                  <div className="muted small">{usd(p.entry_price)} → {usd(p.last_price)} · {nyTime(p.entry_ts)} NY</div>
+                  <div className="muted small">{p.stop == null ? "Held until it closes below its 200-day average" : `Stop ${usd(p.stop)} · Target ${usd(p.target)}`}</div>
+                </div>
+                <div className="list-side">
+                  <div className={`strong ${tone(p.unrealized_pnl)}`}>{signedUsd(p.unrealized_pnl)}</div>
+                  <div className={`small ${tone(p.unrealized_pct)}`}>{pct(p.unrealized_pct)}</div>
+                  {p.stop != null && <button className="btn tiny" disabled={busy} onClick={() => sell(p.symbol)}>Sell</button>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <SafetyControls us open={positions.length} killed={b.killed} onDone={done} />
 
       <section className="card">
-        <h2>The rule: first 15-minute breakout</h2>
+        <h2>Which one is winning?</h2>
+        <ul className="list">
+          {race.map((x) => (
+            <li key={x.name} className="list-row">
+              <div className="list-main"><strong>{x.name}</strong><div className="muted small">Started with {usd(x.start)}</div></div>
+              <div className="list-side"><div className="strong">{usd(x.value)}</div><div className={`small ${tone(x.ret)}`}>{pct(x.ret)}</div></div>
+            </li>
+          ))}
+        </ul>
+        {!t.started && <p className="muted small">The 200-day bot and the holding account make their first purchase at the next market open.</p>}
+      </section>
+
+      <section className="card">
+        <h2>200-day bot: the slow rule</h2>
+        <p className="small">Holds SPY and QQQ, half the money in each, only while they close above their average price of the last 200 days.
+          Otherwise it stays in cash. It buys and sells at the next open, about 3 times a year.</p>
+        {t.error && <p className="small warn-text">{t.error}. Retrying.</p>}
+        <ul className="list">
+          {t.funds.map((f) => (
+            <li key={f.symbol} className="list-row">
+              <div className="list-main"><strong>{f.symbol}</strong> <span className="pill">{f.holding ? "HOLDING" : "IN CASH"}</span>
+                <div className="muted small">Now {usd(f.price)} · 200-day average {usd(f.average)}</div></div>
+              <div className="list-side small">{Math.abs(f.above_pct).toFixed(1)}% {f.above_pct > 0 ? "above" : "below"}</div>
+            </li>
+          ))}
+        </ul>
+        <p className="muted small">Past test, 2013 to 2026 after costs: SPY made 10.0% a year with a worst fall of 19%. Just holding SPY made more,
+          14.4% a year, but fell 34% at worst.</p>
+        <label className="setting">
+          <span className="setting-text"><span className="strong">200-day bot</span>
+            <span className="muted small">Switching it off sells what it holds. On buys at the next open.</span></span>
+          <input type="checkbox" className="switch" checked={t.on} disabled={busy || b.killed}
+            onChange={(e) => {
+              const on = e.target.checked;
+              if (on || t.positions.length === 0 || window.confirm("Switch the 200-day bot off and sell what it holds?"))
+                send("/api/us/trend", "POST", { on }, `200-day bot ${on ? "ON" : "OFF"}`);
+            }} />
+        </label>
+      </section>
+
+      <section className="card">
+        <h2>Breakout bot: first 15 minutes</h2>
         <p className="small">
           Note the highest price of the first 15 minutes. Buy when a 5-minute candle closes above it. Stop at the middle of that
           range, target the same distance above, and sell before the close.
@@ -121,31 +203,9 @@ export default function USPage() {
               </span>
             </label>
           ))}
-          <button className="btn ghost wide" disabled={busy} onClick={reset}>Restart US account</button>
+          <button className="btn ghost wide" disabled={busy} onClick={reset}>Restart breakout account</button>
         </details>
       </section>
-
-      {b.positions.length > 0 && (
-        <section className="card">
-          <h2>Open US trades</h2>
-          <ul className="list">
-            {b.positions.map((p) => (
-              <li key={p.symbol} className="list-row">
-                <div className="list-main">
-                  <div><strong>{p.symbol}</strong> <span className="pill">{p.qty} SHARE{p.qty > 1 ? "S" : ""}</span> <span className="pill">{p.source.toUpperCase()}</span></div>
-                  <div className="muted small">{usd(p.entry_price)} → {usd(p.last_price)} · {nyTime(p.entry_ts)} NY</div>
-                  <div className="muted small">Stop {usd(p.stop)} · Target {usd(p.target)}</div>
-                </div>
-                <div className="list-side">
-                  <div className={`strong ${tone(p.unrealized_pnl)}`}>{signedUsd(p.unrealized_pnl)}</div>
-                  <div className={`small ${tone(p.unrealized_pct)}`}>{pct(p.unrealized_pct)}</div>
-                  <button className="btn tiny" disabled={busy} onClick={() => sell(p.symbol)}>Sell</button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
 
       <h2 className="section-title">Stocks</h2>
       {b.stocks.length === 0 && <div className="empty">Loading US prices…</div>}
@@ -153,12 +213,12 @@ export default function USPage() {
 
       <section className="card">
         <h2>Closed US trades</h2>
-        {b.trades.length === 0 ? <div className="empty">No closed US trades yet.</div> : (
+        {closed.length === 0 ? <div className="empty">No closed US trades yet.</div> : (
           <ul className="list">
-            {b.trades.map((t) => (
-              <li key={t.id} className="list-row">
+            {closed.map((t) => (
+              <li key={t.key} className="list-row">
                 <div className="list-main">
-                  <div><strong>{t.symbol}</strong> <span className="pill">{t.qty} SHARE{t.qty > 1 ? "S" : ""}</span> <span className="pill">{(t.source || "").toUpperCase()}</span></div>
+                  <div><strong>{t.symbol}</strong> <span className="pill">{t.qty} SHARE{t.qty === 1 ? "" : "S"}</span> <span className="pill">{(t.source || "").toUpperCase()}</span></div>
                   <div className="muted small">{usd(t.entry_price)} → {usd(t.exit_price)} · {t.exit_reason}</div>
                   <div className="muted small">{nyTime(t.entry_ts)} → {nyTime(t.exit_ts)} NY</div>
                 </div>

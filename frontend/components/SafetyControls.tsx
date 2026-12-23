@@ -23,7 +23,7 @@ export default function SafetyControls({ open, killed, onDone, us = false }: {
       ].filter(Boolean);
       const closed = parts.join("; ") || "nothing to close";
       const stuck = [...r.still_open, ...(r.us?.still_open ?? [])];
-      if (stuck.length) onDone(`${prefix}, but no price for ${stuck.join(", ")}: still open`, false);
+      if (stuck.length) onDone(`${prefix}. Still open: ${stuck.join(", ")}`, false);
       else onDone(`${prefix}: ${closed}`, true);
     } catch (e) {
       onDone((e as Error).message, false);
@@ -46,7 +46,7 @@ export default function SafetyControls({ open, killed, onDone, us = false }: {
   return (
     <div className="link-row safety">
       <button className="btn ghost" disabled={busy || open === 0} onClick={() => {
-        if (window.confirm(`Close all ${open} open ${us ? "US " : ""}trade(s) at the latest price?`)) run(us ? "/api/us/exit-all" : "/api/exit-all", {}, "Exit all");
+        if (window.confirm(`Close all ${open} open ${us ? "US " : ""}trade(s) at the latest price?${us ? " This also switches the 200-day bot off, or it would buy again." : ""}`)) run(us ? "/api/us/exit-all" : "/api/exit-all", {}, "Exit all");
       }}>Exit all{open > 0 && ` (${open})`}</button>
       <button className="btn danger" disabled={busy} onClick={() => {
         if (window.confirm("Kill switch: close every trade in both accounts (India and US), turn Auto off and block new trades until tomorrow?"))

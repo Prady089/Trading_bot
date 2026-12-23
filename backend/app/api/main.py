@@ -263,6 +263,18 @@ def us_settings(patch: dict):
         raise bad_request(e) from e
 
 
+class USTrend(BaseModel):
+    on: bool
+
+
+@app.post("/api/us/trend", dependencies=[Depends(require_key)])
+def us_trend(req: USTrend):
+    try:
+        return us.switch_trend(req.on)
+    except ValueError as e:
+        raise bad_request(e) from e
+
+
 class USReset(BaseModel):
     capital: float = Field(10_000, ge=100, le=100_000_000)
 

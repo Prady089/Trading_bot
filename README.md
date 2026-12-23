@@ -58,6 +58,7 @@ and choose "Add to Home screen".
 | Paper account | `backend/app/derivatives/account.py`, `live/service.py` | Margin, stops/targets on 1m index candles, Manual + Auto, persisted to SQLite |
 | Strategy race | `backend/app/live/shadow.py` | Supertrend and opening range (15m), 1 futures lot per index, each in its own Rs 5 lakh account, replayed through the backtest engine from candles saved in SQLite. |
 | US account | `backend/app/us/` | First-15-minute breakout, long only, $10,000 to start. Rule and limits follow [day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill) (MIT), rewritten, with costs added. Past record is recalculated daily from 60 days of candles. NYSE holidays and early closes are built in. |
+| US 200-day bot | `backend/app/us/trend.py` | Holds SPY and QQQ only while above their 200-day average, in its own $10,000 account, shown next to buy and hold. Rebuilt from daily candles on every refresh. |
 | Market data | `backend/app/data/feed.py` | yfinance (free, may lag by a few minutes). Swap in Upstox/Dhan by implementing `DataFeed`. |
 | Strategies | `backend/app/strategies/` | `ema_crossover`, `rsi_reversion`, `opening_range`, `supertrend`. Add your own by subclassing `Strategy`. |
 | Risk manager | `backend/app/risk/manager.py` | Daily loss halt and position limits (index futures trade a fixed number of lots) |
